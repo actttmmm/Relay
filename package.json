@@ -1,0 +1,47 @@
+{
+  "name": "relay",
+  "version": "1.1.0",
+  "license": "MIT",
+  "description": "Relay · Windows 本地多智能体协作工作台",
+  "main": "server.mjs",
+  "scripts": {
+    "desktop": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File desktop/build.ps1",
+    "package:win": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File desktop/build.ps1 -Portable",
+    "test": "node --test tests/*.test.mjs",
+    "start": "node server.mjs",
+    "build": "tsc --noEmit && vite build",
+    "test:ui": "node tests/ui.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.4",
+    "@openai/codex": "0.179.0",
+    "diff": "^9.0.0",
+    "highlight.js": "^11.13.0",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=26.13.1"
+  },
+  "overrides": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "@modelcontextprotocol/client": "2.6.0",
+    "fflate": "0.8.4",
+    "tar": "8.1.12"
+  }
+}

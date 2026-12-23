@@ -37,6 +37,16 @@ agents.codex.send_message = async (o, run, emit) => {
 };
 await import("../server.mjs");
 const base = "http://127.0.0.1:" + process.env.RELAY_PORT;
+const addRes = await fetch(base + "/action", {
+  method: "POST",
+  headers: { "x-relay": "1", "content-type": "application/json" },
+  body: JSON.stringify({
+    op: "addAgent",
+    entry: { kind: "account", id: "codex" },
+  }),
+});
+const addBody = await addRes.json();
+assert.equal(addBody.error, undefined, addBody.error);
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({
@@ -52,14 +62,14 @@ try {
   await page.goto(base);
   const click = async (root, name) =>
     root.getByRole("button", { name, exact: true }).click();
-  await page.locator('[title="查看与切换文件权限"]').click();
-  await page.getByText("副本开发 · 适合修改代码").click();
+  await page.locator('[title="View & switch file permissions"]').click();
+  await page.getByText("Copy-on-write dev · Safe code editing").click();
   const dialog = page.locator(".dialog");
   const send = async () => {
     const box = page.locator(".composer textarea");
     await box.fill("模拟测试，禁止调用实际工具");
     await box.press("Enter");
-    await dialog.getByText("待审批窗口").waitFor();
+    await dialog.getByText("Pending Approvals").waitFor();
   };
   const done = async (n, expected) => {
     await page.getByText("模拟测试完成 " + n, { exact: true }).waitFor();
@@ -80,16 +90,16 @@ try {
     throw Error("worker did not complete");
   };
   await send();
-  await click(dialog, "一键允许本次");
+  await click(dialog, "Allow once");
   await page.locator(".p3").getByText("受控测试 2").waitFor();
   assert.equal(await dialog.count(), 0);
-  await click(page.locator(".p0"), "本任务全权限");
+  await click(page.locator(".p0"), "Full access for task");
   await done(1, 2);
   await send();
-  await click(dialog, "一键允许当前 2 项");
+  await click(dialog, "Allow all 2");
   await done(2, 1);
   await send();
-  await click(dialog, "本任务全权限");
+  await click(dialog, "Full access for task");
   await done(3, 1);
   assert.deepEqual(errors, []);
   console.log(

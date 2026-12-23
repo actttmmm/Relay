@@ -33,10 +33,10 @@ test("原项目区分暂存、未暂存、中文名和未跟踪，拒绝读取�
   const files = projectFiles(root);
   assert.equal(files.length, 3);
   assert.deepEqual(files.find((x) => x.name === name).code, "AM");
-  assert.throws(() => requireClean(root), /3 项未提交/);
+  assert.throws(() => requireClean(root), /3 uncommitted/i);
   assert.match(
     projectDiff(root, name),
-    /已暂存[\s\S]*first[\s\S]*未暂存[\s\S]*second/,
+    /Staged[\s\S]*first[\s\S]*Unstaged[\s\S]*second/,
   );
   assert.match(projectDiff(root, "new.txt"), /\+untracked/);
   assert.throws(() => projectDiff(root, ".env"));

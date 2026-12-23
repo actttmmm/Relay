@@ -21,7 +21,7 @@ const snap = async (name) => {
   await page.screenshot({ path: "../" + name + ".png" });
 };
 await snap("Relay");
-await page.locator('[title="主题"]').click();
+await page.locator("[data-relay-theme]").click();
 await page.waitForSelector("[data-theme=dark]");
 const handle = page.locator(".handle.left");
 let b = await handle.boundingBox();
@@ -48,10 +48,10 @@ if (history) {
 }
 await page
   .locator(".row button")
-  .filter({ hasText: "默认项目" })
+  .filter({ hasText: /Default Project|默认项目/ })
   .first()
   .click();
-await page.locator('[title="主题"]').click();
+await page.locator("[data-relay-theme]").click();
 await snap("Relay-home");
 await page.setViewportSize({ width: 390, height: 844 });
 await page.evaluate(() => localStorage.removeItem("layout"));

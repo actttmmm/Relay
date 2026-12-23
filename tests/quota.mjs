@@ -10,7 +10,7 @@ try {
     const page = await browser.newPage({ viewport: { width, height } });
     page.setDefaultTimeout(6000);
     await page.goto(base);
-    await page.locator('[title="选择模型"]').click();
+    await page.locator('[title="Select Model"]').click();
     const dialog = page.locator(".dialog");
     const quota = dialog.locator(".quota").filter({ hasText: "Antigravity" });
     await quota.waitFor();
@@ -39,8 +39,8 @@ try {
       await dialog.screenshot({ path: "../Relay-models.png" });
     }
     await dialog.locator("header button").click();
-    if (width < 850) await page.locator('[title="展开侧栏"]').click();
-    await page.locator('[title="设置"]').click();
+    if (width < 850) await page.locator('[title="Expand sidebar"]').click();
+    await page.locator('[title="Settings"]').click();
     assert.equal(await quota.innerText(), content);
     await dialog.locator("header button").click();
   }

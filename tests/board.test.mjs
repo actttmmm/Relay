@@ -74,8 +74,8 @@ test("额度保护区分模型组，自动并行只允许一人写入", () => {
     models: { agy: "gemini-4-neon-low" },
     reserve: { agy: 10 },
   };
-  assert.match(blocked("agy", settings, info), /保留线/);
-  assert.match(blocked("agy", settings, { ...info, quotaAt: 1 }), /刷新/);
+  assert.match(blocked("agy", settings, info), /reserve/i);
+  assert.match(blocked("agy", settings, { ...info, quotaAt: 1 }), /refresh/i);
   const status = {
     agy: info,
     codex: { ok: true },

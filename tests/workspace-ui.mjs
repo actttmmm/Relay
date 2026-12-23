@@ -2,11 +2,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { chromium } from "playwright";
-import { once } from "node:events";
 const dir = path.resolve(".data/tests", crypto.randomUUID());
 process.env.RELAY_DATA = dir;
 process.env.RELAY_PORT = "32751";
@@ -71,18 +69,14 @@ db.exec("CREATE TABLE relay(id INTEGER PRIMARY KEY,body TEXT)");
 db.prepare("INSERT INTO relay VALUES(1,?)").run(JSON.stringify(state));
 db.close();
 const base = "http://127.0.0.1:32751";
-const app = spawn(process.execPath, ["server.mjs"], {
-  windowsHide: true,
-  stdio: ["ignore", "pipe", "inherit"],
-});
+const { agents } = await import("../adapters.mjs");
+for (const a of Object.values(agents)) {
+  a.detect = async () => (a.status = { ok: true, models: [] });
+  a.details = async () => {};
+}
+await import("../server.mjs");
 let browser;
 try {
-  await Promise.race([
-    once(app.stdout, "data"),
-    once(app, "exit").then(() => {
-      throw Error("Test server exited");
-    }),
-  ]);
   browser = await chromium.launch();
   const page = await browser.newPage({
     viewport: { width: 1440, height: 940 },
@@ -96,49 +90,73 @@ try {
   await page.goto(base);
   const git = page.locator(".p1");
   const button = (n) => page.getByRole("button", { name: n }).first();
-  await git.getByText(/Git 干净/).waitFor();
+  await git.getByText(/Git clean/).waitFor();
   assert.equal(
-    await page.locator("select[aria-label='工作模式'] option").count(),
+    await page.locator("select[data-relay-mode] option").count(),
     5,
   );
   await git.getByText(/测试文件/).click();
-  await button("确认写回项目").click();
-  await git.getByText(/1 项未提交/).waitFor();
+  await button("Confirm writeback").click();
+  await git.getByText(/1 uncommitted/).waitFor();
   await git.getByText("hello.txt").click();
   await page.locator(".diff").getByText("+hello", { exact: true }).waitFor();
   await page.locator(".dialog header button").click();
-  await button("只读模式").click();
-  await button(/副本开发/).click();
+  await button("Read-only mode").click();
+  await button(/Copy-on-write/).click();
   const input = page.locator(".composer textarea");
-  await input.fill("未提交时保留草稿测试");
+  await input.fill("Draft retained on dirty repo");
   await input.press("Enter");
   await page
     .locator(".toast")
-    .filter({ hasText: /未提交/ })
+    .filter({ hasText: /uncommitted/i })
     .waitFor();
-  assert.equal(await input.inputValue(), "未提交时保留草稿测试");
+  assert.equal(await input.inputValue(), "Draft retained on dirty repo");
   assert.equal(
     (await (await fetch(base + "/state")).json()).chats[0].tasks.length,
     0,
   );
   await wait(400);
-  await page.screenshot({ path: "../Relay-workspace-check.png" });
-  await button("检查并提交本次写回").click();
-  await button("确认本地提交").click();
-  await git.getByText(/Git 干净/).waitFor();
+  await page.screenshot({ path: path.join(dir, "workspace-check.png") });
+  await button("Review & commit writeback").click();
+  await button("Confirm local commit").click();
+  await git.getByText(/Git clean/).waitFor();
   assert.equal(projectFiles(root).length, 0);
   assert.equal(
     fs.readFileSync(path.join(root, "hello.txt"), "utf8"),
     "hello\n",
   );
   await page.reload();
-  await git.getByText(/Git 干净/).waitFor();
+  await git.getByText(/Git clean/).waitFor();
   assert.equal(await page.locator(".dialog").count(), 0);
+  await page.locator('[title="Settings"]').click();
+  const dialog = page.locator(".dialog");
+  await dialog.getByText("Workbench Settings").waitFor();
+  await dialog.getByRole("button", { name: "简体中文", exact: true }).click();
+  await dialog.getByText("工作台设置").waitFor();
+  await dialog.locator("header button").click();
+  await git.getByText(/Git 干净/).waitFor();
+  assert.equal((await (await fetch(base + "/state")).json()).settings.lang, "zh-CN");
+  await page.reload();
+  await git.getByText(/Git 干净/).waitFor();
+  await page.locator('[title="设置"]').click();
+  await dialog.getByRole("button", { name: "English", exact: true }).click();
+  await dialog.getByText("Workbench Settings").waitFor();
+  await dialog.locator("header button").click();
+  await git.getByText(/Git clean/).waitFor();
+  await page.getByRole("button", { name: /Add \/ Manage/ }).click();
+  await dialog.getByText("Manage Agents").waitFor();
+  await dialog.getByRole("button", { name: "Account / Local", exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "API", exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "Web Link", exact: true }).waitFor();
+  await dialog.locator("header button").click();
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: modes, cross-chat writeback, diff, blocked send, retained draft, scoped commit, reload",
+    "PASS: modes, cross-chat writeback, diff, blocked send, retained draft, scoped commit, reload, bilingual toggle, manage agents",
   );
 } finally {
   await browser?.close();
-  if (app.exitCode === null) app.kill();
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {}
 }
+process.exit(0);

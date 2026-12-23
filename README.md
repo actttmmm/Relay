@@ -1,63 +1,98 @@
 # Relay Desktop
 
-Windows 多智能体工作台。在同一个对话中使用 Codex、Antigravity、DeepSeek Harness 与 Ollama，分发任务、审查文件差异，并在自己的电脑上处理工具审批。默认使用已有 CLI 登录，项目和对话存储在本地。云端模型仍会收到交给它的内容。
+English | [简体中文](README.zh-CN.md)
 
-## Windows 快速开始
+Local multi-agent workbench for Windows and macOS. Conversations, projects, and approvals stay on your machine; anything sent to cloud models goes to the corresponding provider.
 
-1. 安装 Git for Windows。在 Windows 10/11 x64 上需要 .NET Framework 4.8 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
-2. 解压完整的 Relay-1.1.0-win-x64.zip 到可写目录，双击 **Relay.exe**。便携版自带 Node.js 运行时。窗口关闭后任务继续运行，双击托盘图标恢复，右键「退出 Relay」可在空闲时退出。程序未做代码签名。
-3. 按需配置智能体。已安装的 Codex、agy 应可通过 PATH 找到。可另装 Node.js 26.13.1 后运行 **Install-Agents.cmd**，通过 npm 按锁文件下载独立 Codex CLI 和 DeepSeek Harness。分别通过官方 CLI 登录。Antigravity 需另行安装。Ollama 请先启动本地服务。未配置的智能体显示离线。
-4. 首次使用可在空白项目中选择一位在线智能体，发送一条只读问题。只在可信项目开启开发权限。**本任务全权限**会立即放行开发步骤中的当前及后续请求，可能联网并修改项目外文件。已有 CLI 沙箱仍生效，下一条任务恢复审批。审批窗口点「一键允许本次」立即生效，同任务后续请求可在右侧查看。写回和提交分别授权。
+Relay defaults to English and includes a live **Language** switcher (**English | 简体中文**) in **Settings**.
 
-源码运行可双击 Start.cmd 打开[网页界面](http://127.0.0.1:32741)。Stop.cmd 会停止任务和服务。使用 npm ci、npm run build 和 npm run desktop 编译本机版，启动 desktop/bin/Relay.exe。npm run package:win 在 Windows x64、官方签名 Node.js 26.13.1 环境中构建便携包。编译脚本从 NuGet 获取固定版本 WebView2 SDK，校验 SHA-256。请勿同时启动源码版和便携版。
+## First Run
 
-便携版将数据保存在 %LOCALAPPDATA%\Relay\Data，源码版默认使用 .data。不要上传这些目录。应用没有内置示例对话。MIT 许可覆盖 Relay 原创源码，第三方组件和商标归各自权利人所有。
+Fresh installs start with an empty agent sidebar. Open **Agents → Add / Manage** to choose how to connect. Upgrading an existing installation preserves the four legacy channels and their order. Removing a connection never uninstalls CLIs, signs out of official accounts, or deletes chat history. Members can be changed once active tasks and the queue are idle.
 
-## 模型看板与审批
+- **Account / Local** — Install the official CLI separately and sign in through it first, then add it in Relay (Ollama only needs the local service running). Relay never asks for account passwords. Click refresh after installing or signing in. Discovering a CLI only confirms the executable exists on your machine; login and model availability are verified when requests run.
+- **API** — Enter a display name, an OpenAI-compatible Chat Completions base URL, a model ID, and an API key (e.g., LM Studio uses `http://127.0.0.1:1234/v1`). Non-loopback URLs require HTTPS and a key. Keys stay strictly in the running server process memory and must be re-entered under **Set Key** after restart. API connections support Single Model text Q&A only (no Group Chat, handoff, or Auto-Dispatch). Requests include relevant history, project memory, and text attachments; third-party providers may bill you.
+- **Web Link** — Save a name and HTTPS URL for a web-based assistant. Clicking opens it in your browser; Relay sends no messages, memory, or attachments. Use a homepage URL without embedded tokens or credentials.
 
-- 右侧「模型看板」可直接修改思考强度，修改自动保存，新任务生效。在「选择模型」对话框内修改需按保存设置。Codex 按官方模型列表显示档位。[Antigravity 的档位与模型变体联动](https://antigravity.google/docs/cli/commands/effort/)，选择 CLI 默认时由会话再次核对。DeepSeek 使用已安装 Harness 的 ACP 档位。若当前会话不支持所选档位，将提示重新选择。本地模型不提供此选项。
-- 点每行剩余额度展开窗口与重置时间。保留线用于阻止新的 Relay 调用，不能改变官方额度。默认关闭，可按 Codex 或 Antigravity 通道设置。开启后，若官方额度到达保留线、无有效数据或快照超过 10 分钟，需刷新或调整设置。Antigravity 指定模型时按对应组判断，默认模型参考所有组的最低值。单次请求和外部消耗仍可能令余额低于保留线。DeepSeek 暂无可用官方快照。
-- 右侧「待审批」支持逐项处理和批量操作，点击「窗口查看」可展开详情。每个任务在当前标签页首次待审批时自动弹窗，收起后可从右侧或顶部查看。批量操作只处理当时列出的请求。任务进度统计 Relay 实际收到的工具请求和人工审批次数，同一任务批量操作计一次。「任务进度」中的历史任务可同步切换文件差异和终端日志。
-- 在「自动调度」模式将「单路调度」切换成「并行分工」，或在消息中写 @全部，可分发给多个在线成员。各分支分别消耗用量，独立副本中只有主执行可开发，其余按方案复核、边界检查、验收清单分工。并行分支不能查看主执行的新改动。需要审查修改后的代码请选择交叉复核。
+| Channel | Local Tool | Capability & Notes |
+| --- | --- | --- |
+| Codex, Antigravity, DeepSeek Harness | `codex`, `agy`, `dsh` | Primary coding channels |
+| Local Model | Ollama | Local text Q&A |
+| Claude Code | `claude-agent-acp` | Requires separate ACP bridge |
+| Cursor CLI | `cursor-agent acp` | ACP |
+| Gemini CLI | `gemini --acp` | Accepts `--experimental-acp` when confirmed by CLI help |
+| OpenCode | `opencode acp` | ACP |
+| GitHub Copilot CLI | `copilot --acp --stdio` | ACP |
 
-## 写回、提交和更新
+The five additional ACP adapters passed offline stdio protocol tests; real CLI versions, logins, and platform behavior still need live verification. They use each CLI's default model, start fresh sessions per call, and do not support full access. Install only trusted tools: Relay rejects incoming write requests during read-only steps and checks copy diffs, but cannot restrict out-of-band actions a tool takes outside the protocol.
 
-右侧「文件变更」分别列出原项目 Git 状态、同项目所有对话里的待写回副本、任务记录中所选任务的文件。切换项目、任务状态变化或窗口重新获得焦点时刷新，也可点击刷新图标。点击文件可查看文本差异，受保护路径不提供预览。
+## macOS Quick Start
 
-1. 开发完成后核对一次性写回弹窗。关闭后可从「待写回」找回。同名文件的原始内容已改变时会标出旧版冲突，不能直接覆盖。
-2. 写回成功后，Git 仍有未提交内容。仅当整个工作区原样匹配这批新版写回，且没有其他修改、暂存或新提交时，「原项目」才提供「检查并提交本次写回」。确认后只提交本地 Git，不能再用任务回滚。提交失败时检查 Git 暂存区和提交信息。其他修改请在 Git 中自行核对，Relay 不会顺带提交。
-3. 原项目不干净时，开发请求会保留草稿。可以切换只读继续咨询。旧任务的失败记录保留，当前状态看「原项目」。
-4. 若更新的是 Relay 自身，请确认没有运行中任务和待发布队列，再用 Stop.cmd 停止并双击桌面 Relay。冷启动时检查前端源码、资源和构建配置的修改时间，发现更新会重建。已打开的页面需刷新。写回本身不会中断正在执行的任务。
+1. Install Node.js 26.13.1+ for your architecture and Git. Confirm `node -v` and `git --version` work in Terminal.
+2. Extract `Relay-1.2.0-macos.zip` and double-click `Start.command` (or run `zsh Start.command` inside the extracted folder). Relay opens in your default browser; keep the Terminal window open while running. If you use nvm, launch from a terminal with the desired Node version active.
+3. Install any CLIs you need and ensure they are on `PATH`. The macOS archive includes prebuilt web assets and the diff bundle; Node.js, Git, and chosen agent CLIs must be installed separately. Data is stored in `~/Library/Application Support/Relay/Data`. Run `zsh Stop.command` when idle to exit safely.
+4. From source, run `npm ci`, `npm start`, and `npm stop`. Run `npm run package:mac` to build the macOS browser ZIP. Currently unsigned and unnotarized with no native `.app` bundle. The repo includes a manually triggered Windows/macOS test workflow (`.github/workflows/platforms.yml`) that does not auto-publish.
 
-## 使用
+## Windows Quick Start
 
-- **单模型**为新对话默认模式。运行中继续发送会进入待发布队列，可上下排序、暂停、开始或取消。队列仅保存在服务内存中，服务重启后不会重发。点击左侧智能体可选定单模型。
-- **多模型**按左侧顺位逐条派给可用且空闲的智能体，全部忙碌时排队。每条任务独立运行，可单独停止。左侧上下箭头调整顺位，设置自动保存。
-- 输入栏的模型按钮支持选择智能体和配置各自模型。Codex 下拉框从官方 App Server 读取模型列表，选择后点击保存设置。默认沿用 CLI 设置，列表不可用时可手填官方模型 ID。Antigravity 和 Ollama 从本机实时枚举。
-- **群聊（并行任务）**不写 @ 或使用 @全部 时，同时派给所有符合在线状态、额度和文本长度要求的成员。可用成员不足两位会提示。用 @Codex、@Antigravity、@DeepSeek、@本地模型 可指定名单。单模型输入 @全部 也会切回群聊。成员各用一份独立副本，只有主执行者可开发。图片只发给首位 Codex。
-- **审批模式**保留 CLI 沙箱。Codex 按需请求审批。能确认在副本内的结构化 ACP 读取和搜索自动通过。选择「本任务允许副本编辑」后，常规编辑授权限本任务、执行者和目录，不能用于命令、扩展权限或写回。等待审批期间暂停分支超时计时。
-- **全权限**默认关闭。五种模式均可在输入框下方开启，直接发送，发送或入队后输入框恢复审批模式。本地模型只支持文本问答。仅开发执行者使用全权限，可能联网或改动副本外文件，无法保证回滚。运行中的开发任务可点「本任务全权限」批准当前及后续开发请求，已经启动的 CLI 保留启动时的沙箱，后续新开发阶段按全权限启动。其他任务和只读分支不受影响。
-- **交叉复核（单一任务接力复核）**自动启用副本开发。所选模型规划，按顺位选择另一开发智能体实现，再交给规划者审查，按审查结果继续修复，直到通过、用户停止、调用失败或检测到重复的副本状态，然后尝试测试及报告。切换规划者可互换角色。没有测试权限时会保留受阻报告。失败或没有新进展的任务不能一键写回。
-- **自动调度（按照模型能力向下分配任务）**按规则参考代码关键词、输入长度、偏好、节省模式、可用性和能获得的额度。可能使用云端。**仅限本地的内容请使用独立项目和单模型「本地模型」，不要再把该项目的共享摘要交给云端。**
-- 点输入框下方「只读模式」可切换到「副本开发」。任务开始前检查 Git，存在未提交或未跟踪内容时拒绝开发。空路径自动创建独立仓库。导入已有目录时只选受信任的 Git 根目录。未跟踪文件不进入副本。右侧点文件看 Diff，核对增删后确认写回。写回不会提交，请自行检查及提交。回滚也需确认，遇到文件内容变化会拒绝。
-- 并行群聊可一键停止全部分支。其他流程暂停在阶段边界生效，可选择下一位执行者。即时接管用停止键，在同一对话补充说明、重新指定并发送。停止不能撤销已消耗的用量。
-- 顶部大脑或输入栏图层按钮可编辑项目记忆、手动压缩、导出 Markdown 或断开 CLI 会话。压缩保留原对话。清空后需保存。对话删除不会删除项目目录、CLI 自己保存的会话或磁盘副本。
-- 左下设置显示官方额度。Relay 不设每日任务数或修复轮数上限，单个任务可能产生多次调用。官方额度、授权与计费由对应服务提供方决定。调用记录仍在本机保存。若修复产生已审查过的相同副本状态，Relay 会停止并显示剩余问题。
-- 左侧 Gemini 网页版在新标签打开官方网页，不会自动发送消息、附件或记忆。DeepSeek Harness 使用官方 dsh ACP 账号通道及 deepseek-flash，支持 @DeepSeek、@DeepSeek Harness 和 @dsh。需要先通过官方 Harness 完成登录。Relay 不读取登录凭据，也不配置 API Key。账号通道不代表无限免费。
-- 两条竖分割线拖动调整比例。右上角调整面板顺序或恢复布局。界面主题和布局保留在此浏览器中。
+1. Install **Git for Windows**. Windows 10/11 x64 requires **.NET Framework 4.8** and the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+2. Extract the full `Relay-1.2.0-win-x64.zip` archive into a writable directory and double-click **Relay.exe**. The portable build bundles a Node.js runtime. Closing the window keeps tasks running in the background; double-click the tray icon to restore, or right-click **Quit Relay** when idle. The executable is unsigned.
+3. Configure the agents you want to use via **Add / Manage**. Installed `codex` and `agy` binaries should be discoverable via `PATH`. Optionally install Node.js 26.13.1+ and run **Install-Agents.cmd** to install standalone Codex CLI and DeepSeek Harness packages from the lockfile, then sign in through each official CLI. Antigravity must be installed separately. Start the local Ollama service before using local models. Unconfigured agents appear as offline.
+4. For your first run, open an empty project, pick an online agent, and send a read-only question. Enable write permissions only on trusted projects. **Full access for task** immediately allows the current and subsequent requests in development steps, which may access the network and edit files outside the copy; existing CLI sandboxes still apply, and the next task resets back to approval mode. Clicking **Allow once** in the approval modal takes effect immediately, and follow-up requests for the same task remain visible on the right. Writeback and Git commit are authorized separately.
 
-## 对话上下文和任务等待
+From source, double-click `Start.cmd` to open the [web interface](http://127.0.0.1:32741); `Stop.cmd` stops tasks and the server. Run `npm ci`, `npm run build`, and `npm run desktop` to build `desktop/bin/Relay.exe`. Run `npm run package:win` on Windows x64 with officially signed Node.js 26.13.1 to generate the portable archive (fetches a pinned WebView2 SDK from NuGet and verifies its SHA-256). Do not run the source server and portable build simultaneously.
 
-- 历史列表中「≈」表示当前保留的对话文本估算量。点击输入框下方的图层按钮查看本对话历史、压缩时间、摘要和各智能体最近一次用量。估算值、Codex 最近一次调用、ACP 会话用量与本地推理输入输出各有标注。这里的数字与订阅剩余额度分开显示。
-- 历史达到约 32,000 tokens 时自动压缩，节省模式为 12,000。工作台设置可选 6,000 到 128,000。输入 /compact 可在本地立即压缩。可手动点「立即压缩」。摘要为本机节选，可能省略细节，长期约束建议写入项目记忆。压缩只影响后续发送的材料，原聊天仍能查看。任务执行中显示的历史可能暂时超过阈值，结束时统一整理。
-- Codex 使用临时线程，后续由 Relay 带入本对话背景。旧版已在 Codex 产生的对话不会被删除或归档。Antigravity 与 DeepSeek 可复用原生会话，接近已知窗口的 75% 时换新，未返回上限时用保守估算。单轮大量工具返回仍可能触及厂商限制。过长输入请分段发送。
-- 已连接的执行分支在连续 1 小时没有进展后才会超时，连接初始化连续无响应上限为 2 分钟。审批期间暂停计时。面板显示最后活动，长时间静默可点击「延长等待」。中断或旧目录被 Windows 占用时，下次执行自动使用新副本，旧副本留在本地。不会自动重放命令或写回。本轮只复制项目现有跟踪文件，未写回的上一轮变更请先在对应任务里核对。
+Portable Windows builds store data in `%LOCALAPPDATA%\Relay\Data`; Windows source runs default to `.data`. Do not upload those directories. Relay ships with no sample conversations. The MIT license covers original Relay source code; third-party components and trademarks belong to their respective owners.
 
-## 安装与复现
+## Model Board & Approvals
 
-Windows 10/11，Node.js 26.13.1 或更高、npm、Git for Windows。项目依赖包含独立的官方 Codex CLI 和 DeepSeek Harness。Antigravity CLI 另行安装，各自使用官方登录流程，检查 `codex --version`、`agy --version`。未安装某个 CLI 时可用其他智能体。服务不读取认证文件，不接管账号或管理令牌。
+- Adjust reasoning effort directly in the right-hand **Model Board** (auto-saved for new tasks), or inside the **Select Model** modal (requires saving). Codex lists official model efforts; [Antigravity effort links to model variants](https://antigravity.google/docs/cli/commands/effort/) and re-checks at session start when set to CLI default; DeepSeek uses Harness ACP options. If the current session does not support the chosen level, Relay prompts you to pick another. Local Model does not expose reasoning effort.
+- The Model Board summary displays **5h · X% left** (five-hour window only; weekly limits are excluded from the summary, or shows unknown when unavailable). Antigravity matches the selected model's group, or the lowest five-hour value across groups on default. Click any row to expand all quota windows and reset times. Quota reserve limits block new Relay calls across all windows (default off; configurable for Codex and Antigravity). When enabled, stale (>10 min), missing, or at-reserve snapshots pause new calls until refreshed or adjusted. Single requests and external usage can still dip below the reserve line. DeepSeek currently has no official quota snapshot.
+- **Pending Approvals** on the right supports per-item and batch decisions; click **Open** to inspect details. Each task pops up the modal once per tab when approvals first arrive, and collapses back to the right panel or top indicator. Batch actions only apply to requests listed at that moment. Task progress counts actual tool requests received and manual approval decisions (batch counts as one). Selecting a historical task updates file diffs and terminal logs.
 
-源码包解压到独立的可写目录。双击 Start.cmd 将在缺失依赖时执行 npm ci 和首次构建。手动更新或复现可在本目录 PowerShell 中运行：
+## Smart split
+
+Auto-Dispatch and Multi-Model default to smart splitting. Write independent work on separate lines or separate it with semicolons. A heading ending in a colon applies to every item. Try this in read-only Auto-Dispatch.
+
+```text
+Use one sentence per item:
+1. Analyze a concurrency bug in a queue
+2. Design an accessible UI button
+3. Translate hello world to Chinese
+```
+
+- Local rules favor Codex for difficult code, Antigravity for UI, DeepSeek for tests and docs, and Ollama for short text. These are heuristic preferences. Routing checks capabilities, availability, reserve settings and load. Within 10 percentage points of a reserve on a fresh snapshot, another idle channel takes priority.
+- Each worker gets its assignment, shared instructions and normal context. History, memory and text attachments may be shared. Each call uses quota. Save mode groups short local work when it fits and skips the optional second opinion on complex tasks. Planning uses no paid API.
+- Multi-Model follows sidebar order. Pin each branch with a mention, e.g. `@Codex create a.txt; @Antigravity create b.txt`. When a pinned agent is busy, idle branches start immediately and the busy branch waits its turn. Single Route keeps a request together. Force Parallel adds independent reviewers for unsplit work. @all requests broadcast. Images, full access and detected sequential instructions keep a single writer. Choose Single Route or Cross-Review for implicit dependencies.
+- In copy-on-write mode each worker can edit its own copy. Inspect per-branch assignments in Task Progress. Identical changes are deduplicated. Divergent edits to the same path, case aliases, file/directory collisions and failed writers block batch writeback. Workers cannot see sibling edits. Review and test the combined result. Enabling full access mid-task affects all supported development branches in that task.
+
+## Writeback, Commit & Updates
+
+**File Changes** separates original Git status, pending writeback copies across all chats in the project, and files from the selected task. Refreshes on project switch, task status changes, window focus, or manual refresh. Click a file to preview text diffs (protected paths cannot be previewed).
+
+1. After development finishes, review the one-time writeback dialog (re-open from **Pending Writeback** if dismissed). If a file's original contents changed since snapshotting, Relay flags a stale conflict instead of overwriting.
+2. After writeback, Git retains uncommitted changes. Only when the entire working tree matches that writeback exactly — with no other edits, staged files, or new commits — does **Original Project** offer **Review & commit writeback**. Confirmation commits locally with Git (no longer reversible via task rollback) and never auto-pushes.
+3. Dirty repos block write-mode sends while keeping your draft; switch to read-only to keep chatting.
+4. When updating Relay itself, ensure no active tasks or queued items remain, run `Stop.cmd` (or `Stop.command`), then relaunch. Cold startup detects newer frontend sources/configs and rebuilds automatically.
+
+## Work Modes
+
+- **Single Model** — Default mode for new chats. Sending while busy queues items in memory (reorder, pause, start, or cancel; cleared on server restart). Click an agent on the left to target it.
+- **Multi-Model** splits independent items in one message and accepts multiple concurrent sends. An agent runs one branch at a time. Queues are reconsidered when a worker finishes.
+- **Cross-Review** — Automatically enables copy-on-write dev. Selected planner designs the plan, the next coding agent implements, and the planner reviews. Iterates until `PASS`, stop, failure, or duplicate copy state, then attempts tests and outputs a report.
+- **Group Chat** — Without `@` (or with `@all` / `@全部`), dispatches simultaneously to all eligible members (requires at least two). Mention `@Codex`, `@Antigravity`, `@DeepSeek`, `@Local Model`, or any added ACP agent to target specific members. Single Model with `@all` switches back to Group Chat. Only the primary member writes; images require Codex first.
+- **Auto-Dispatch** — Picks agents using coding keywords, prompt length, preference, save mode, availability, and available quota. May send to cloud providers. **For local-only material, use a separate project with Single Model → Local Model and do not share summaries with cloud agents.**
+
+## Context & Timeouts
+
+- `≈` shows estimated tokens retained in the current chat. Click the layers button below the composer to view history, compaction timestamp, summary, and last-call usage per agent (separate from subscription remaining quota).
+- Auto-compacts around 32,000 tokens (12,000 in save mode; configurable 6,000–128,000 in Settings), or type `/compact`. Summaries are local excerpts and may drop details; keep long-term rules in Project Memory.
+- Codex uses ephemeral threads (`thread/start` with `ephemeral=true`). Antigravity and DeepSeek reuse native sessions until ~75% of the known window.
+- Connected branches time out only after 1 hour of silence (2 minutes during initialization); timers pause while waiting on approvals. Click **Extend wait** if needed. Occupied or interrupted copy dirs automatically rotate to a new copy on retry while preserving old copies.
+
+## Install & Reproduce
+
+Requires Windows 10/11 (or macOS), Node.js 26.13.1+, npm, and Git. Dependencies pin standalone Codex CLI and DeepSeek Harness; Antigravity CLI and optional ACP CLIs are installed separately.
 
 ```powershell
 npm.cmd ci
@@ -66,12 +101,12 @@ npm.cmd test
 .\Start.cmd
 ```
 
-界面测试另需 `npx.cmd playwright install chromium`。服务启动后执行 `npm.cmd run test:ui`，会把当前页面截图写到上一级目录，建议在专用测试目录运行。额外的 `node tests/browser.mjs` 会新建验收项目并真实调用本地模型。依赖由 package.json 与 package-lock.json 固定，无 Python 包要求。
+UI tests additionally require `npx.cmd playwright install chromium`. See `TEST-REPORT.md` for verified checks.
 
 ## Ollama
 
-默认通过 127.0.0.1:11434 枚举本机模型，可用 RELAY_OLLAMA_PORT 指定其他回环端口。源码版兼容已有独立服务，若 .data/ollama-directory.txt 指向受信任的 Ollama 目录则使用 11458，并仅在签名核验通过后启动服务。优先选择已安装的 qwen3.5:4b。本地模型仅支持文本，不会自动下载模型。
+Defaults to `127.0.0.1:11434` (override with `RELAY_OLLAMA_PORT`). On Windows source runs, if `.data/ollama-directory.txt` points to a trusted Ollama folder, port `11458` is used and started only after signature verification. Prefers installed `qwen3.5:4b`. Never auto-downloads models.
 
-## 数据与限制
+## Data & Limitations
 
-切换至新协议后，原对话和项目记忆保留，首次使用会建立新的 CLI 会话。SQLite、任务快照、交接文件、图片存在本目录 .data，未加密且没有定期清理。请限制本机账户访问，避免将目录置于公开共享或自动同步范围。文件可能包含用户输入、代码、终端输出。程序未启用远程访问、Drive 同步或支付接口，也不接入交易或券商。禁止把服务代理到公网。详情见 [架构和功能边界](ARCHITECTURE.md) 及 [验收报告](TEST-REPORT.md)。
+SQLite, snapshots, handoff files, and images live in the platform data directory unencrypted without automatic cleanup. Restrict OS account access and avoid public shares or auto-sync folders. Relay exposes no remote access, Drive sync, payment APIs, or brokerage integrations. Never proxy the server to the public internet. See [Architecture & Boundaries](ARCHITECTURE.md) and [Test Report](TEST-REPORT.md).

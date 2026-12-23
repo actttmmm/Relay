@@ -1,3 +1,4 @@
+import { dataRoot, windows, mac } from "./platform.mjs";
 import { spawn, execFileSync } from "node:child_process";
 import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -24,14 +25,12 @@ function background(exe, args, opts = {}) {
   child.on("error", (e) => console.error(e.message));
   child.unref();
 }
-const config = path.resolve(
-  process.env.RELAY_DATA || ".data",
-  "ollama-directory.txt",
-);
+const config = path.resolve(dataRoot, "ollama-directory.txt");
 const ownOllama = existsSync(config) ? readFileSync(config, "utf8").trim() : "";
 process.env.RELAY_OLLAMA_PORT ??= ownOllama ? "11458" : "11434";
 const ollamaPort = Number(process.env.RELAY_OLLAMA_PORT);
 if (
+  windows &&
   ownOllama &&
   path.isAbsolute(ownOllama) &&
   ollamaPort === 11458 &&
@@ -100,10 +99,14 @@ if (host) {
       ]),
     ];
     if (!built || inputs.some((f) => statSync(f).mtimeMs > built)) {
-      execFileSync("cmd.exe", ["/d", "/c", "npm.cmd run build"], {
-        windowsHide: true,
-        stdio: "inherit",
-      });
+      execFileSync(
+        windows ? "cmd.exe" : "npm",
+        windows ? ["/d", "/c", "npm.cmd run build"] : ["run", "build"],
+        {
+          windowsHide: true,
+          stdio: "inherit",
+        },
+      );
     }
   }
   await import("./server.mjs");
@@ -115,12 +118,16 @@ for (let i = 0; i < 30; i++) {
     let data = await (
       await fetch(url + "/state", { signal: AbortSignal.timeout(2000) })
     ).json();
-    if (!data.status?.codex) continue;
+    if (data.app !== "Relay") continue;
     console.log("Relay " + url);
     if (!process.env.RELAY_NO_BROWSER)
-      execFileSync("rundll32.exe", ["url.dll,FileProtocolHandler", url], {
-        windowsHide: true,
-      });
+      execFileSync(
+        windows ? "rundll32.exe" : mac ? "open" : "xdg-open",
+        windows ? ["url.dll,FileProtocolHandler", url] : [url],
+        {
+          windowsHide: true,
+        },
+      );
     ready = true;
     break;
   } catch {}

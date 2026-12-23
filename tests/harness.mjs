@@ -19,26 +19,29 @@ const pid = (await state()).chats.find((x) => x.id === cid).pid;
 try {
   await page.goto(base);
   await page.waitForSelector(".composer");
-  assert.equal(
-    await page.locator(".geminiLink").getAttribute("href"),
-    "https://gemini.google.com/app",
+  assert.ok(
+    (await state()).status.deepseek?.ok,
+    "Please add and sign in to DeepSeek Harness first",
   );
   await page.locator(".hint button").first().click();
-  await page.locator(".permission").filter({ hasText: "副本开发 ·" }).click();
+  await page
+    .locator(".permission")
+    .filter({ hasText: /Copy-on-write/ })
+    .click();
   assert.match(
     await page.locator(".hint button").first().innerText(),
-    /副本开发/,
+    /Copy-on-write/,
   );
   await page.locator(".hint button").first().click();
   await page.locator(".permission").first().click();
-  await page.locator('[title="设置"]').click();
+  await page.locator('[title="Settings"]').click();
   assert.doesNotMatch(
     await page.locator(".form").innerText(),
-    /每日任务|单日任务|修复轮数|单日预算/,
+    /每日任务|单日任务|修复轮数|单日预算|daily task|round limit/i,
   );
   await page.locator(".dialog header button").click();
   let sid;
-  await page.locator('[aria-label="工作模式"]').selectOption("群聊");
+  await page.locator("[data-relay-mode]").selectOption("群聊");
   for (const text of [
     "@DeepSeek 只回复 RELAY_OK，不要使用工具。",
     "@DeepSeek 仅重复上次回复，不使用工具。",

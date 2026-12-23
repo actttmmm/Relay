@@ -56,7 +56,7 @@ test("受限预算保留完整需求，空间不足时拒发", () => {
     assert.ok(x.shortened && x.prompt.endsWith("完整用户需求"));
     assert.throws(
       () => fitPrompt("只读", "测".repeat(cap), [], local),
-      /未发送/,
+      /Nothing was truncated or sent/i,
     );
   }
   assert.equal(pressure({ used: 740, size: 1000 }, 10), true);
@@ -92,7 +92,7 @@ test("在途输出超过原十分钟仍继续，审批期间冻结，静默到�
   t.mock.timers.tick(60 * 60000 - 1);
   assert.deepEqual(errors, []);
   t.mock.timers.tick(1);
-  assert.match(errors[0], /连续 1 小时/);
+  assert.match(errors[0], /1 hour/);
   clock.close();
 });
 test("初始化超时和取消独立，不影响其他任务", (t) => {
@@ -103,7 +103,7 @@ test("初始化超时和取消独立，不影响其他任务", (t) => {
   b.close();
   t.mock.timers.tick(120000);
   assert.equal(errors.length, 1);
-  assert.match(errors[0], /初始化/);
+  assert.match(errors[0], /initialization/);
   a.close();
 });
 test("Windows EPERM 保留旧副本，重试自动换目录且断开旧会话", () => {

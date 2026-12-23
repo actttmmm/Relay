@@ -287,6 +287,8 @@ footer {
   border-top: 1px solid var(--line);
   padding: 11px 0;
   flex: none;
+  max-height: 45dvh;
+  overflow-y: auto;
 }
 .agents .cap {
   margin-top: 0;
@@ -579,7 +581,7 @@ details pre {
   font-size: 13px;
 }
 .tools span {
-  max-width: 115px;
+  max-width: 135px;
 }
 .tools svg {
   width: 17px;
@@ -663,6 +665,12 @@ details pre {
   gap: 2px;
   flex: none;
 }
+.panelhead small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
 .panelhead button {
   padding: 5px;
 }
@@ -733,7 +741,18 @@ details pre {
   width: 16px;
   height: 16px;
 }
-.step small:last-child {
+.stepScope {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stepScope small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 3px;
+}
+.step > small:last-child {
   min-width: 38px;
   text-align: right;
 }
@@ -852,9 +871,66 @@ details pre {
   resize: vertical;
   flex: none;
 }
+.connection > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.connection small {
+  display: block;
+}
+.connectTabs,
+.connectForm {
+  display: flex;
+  gap: 10px;
+}
+.connectForm {
+  flex-direction: column;
+}
+.connectTabs {
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--side);
+  gap: 2px;
+}
+.connectTabs button {
+  flex: 1;
+  padding: 8px 3px;
+}
+.connectTabs [aria-pressed="true"] {
+  color: var(--blue);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+.choices b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .form h3 {
   margin: 5px 0;
   font-size: 14px;
+}
+.langSwitch {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--line);
+  background: var(--side);
+  border-radius: 9px;
+  gap: 3px;
+}
+.langSwitch button {
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.langSwitch button.active {
+  background: var(--bg);
+  color: var(--blue);
+  font-weight: 600;
+  box-shadow: var(--shadow);
 }
 .form small {
   overflow-wrap: anywhere;
@@ -1022,7 +1098,8 @@ header strong {
 .model select {
   width: 60%;
 }
-.geminiLink {
+.webLink {
+  overflow-wrap: anywhere;
   display: flex;
   gap: 11px;
   align-items: center;
@@ -1032,18 +1109,18 @@ header strong {
   font-size: 13px;
   border-radius: 8px;
 }
-.geminiLink span {
+.webLink span {
   width: 24px;
   text-align: center;
   font-size: 21px;
   line-height: 24px;
   color: var(--blue);
 }
-.geminiLink svg {
+.webLink svg {
   width: 14px;
   color: var(--muted);
 }
-.geminiLink:hover {
+.webLink:hover {
   background: var(--hover);
 }
 .permission {
@@ -1081,7 +1158,7 @@ header strong {
 }
 @media (max-height: 760px) {
   .agents > button,
-  .geminiLink {
+  .webLink {
     padding: 4px 7px;
   }
   .agents {
@@ -1503,7 +1580,7 @@ header strong {
   font-size: 11px;
 }
 .tools select {
-  max-width: 13em;
+  max-width: 15em;
 }
 .modeHint {
   display: block;

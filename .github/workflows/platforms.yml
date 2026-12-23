@@ -1,0 +1,35 @@
+name: Relay platform checks
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      RELAY_DATA: .data/ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - if: runner.os == 'macOS'
+        run: |
+          npm run package:mac
+          unzip -q release/Relay-*-macos.zip -d release/check
+          cd release/check/Relay
+          test -x Start.command && test -x Stop.command
+          export RELAY_PORT=42861 RELAY_NO_BROWSER=1
+          ./Start.command &
+          pid=$!
+          curl -fsS --retry 10 --retry-connrefused http://127.0.0.1:42861/state | node -e 'const s=JSON.parse(require("node:fs").readFileSync(0)); if(s.app!=="Relay" || s.settings.lang!=="en" || s.connections.length)process.exit(1)'
+          ./Stop.command
+          wait "$pid"

@@ -1,20 +1,24 @@
+import { dataRoot, gitCommand, windows } from "./platform.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { createTwoFilesPatch } from "diff";
-export const data = path.resolve(process.env.RELAY_DATA || ".data");
+import { t } from "./i18n.mjs";
+export const data = dataRoot;
+const gitOptions = [
+  "--no-optional-locks",
+  "-c",
+  "core.fsmonitor=false",
+  ...(windows ? ["-c", "core.longpaths=true"] : []),
+];
 export function git(dir, ...args) {
-  return execFileSync(
-    "git.exe",
-    ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", dir, ...args],
-    {
-      windowsHide: true,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 15000,
-      maxBuffer: 8e6,
-    },
-  ).trimEnd();
+  return execFileSync(gitCommand, [...gitOptions, "-C", dir, ...args], {
+    windowsHide: true,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 15000,
+    maxBuffer: 8e6,
+  }).trimEnd();
 }
 export function repo(dir) {
   if (!dir) {
@@ -22,17 +26,18 @@ export function repo(dir) {
     fs.mkdirSync(dir, { recursive: true });
     git(dir, "init", "-q");
   }
-  if (!/^[a-z]:[\\/]/i.test(dir)) throw Error("请选择本机绝对路径");
+  if (windows ? !/^[a-z]:[\\/]/i.test(dir) : !path.isAbsolute(dir))
+    throw Error(t("absPathRequired"));
   dir = fs.realpathSync(dir);
   if (
     !fs.existsSync(path.join(dir, ".git")) ||
     git(dir, "rev-parse", "--show-prefix")
   )
-    throw Error("请选择 Git 项目根目录，留空可自动创建独立项目");
+    throw Error(t("gitRootRequired"));
   return dir;
 }
 const excluded =
-  /(^|\/)(\.git|\.env[^/]*|\.ssh|\.codex|\.gemini|\.agy|\.npmrc|auth\.json|credentials[^/]*|.*\.(pem|key|pfx)|node_modules|\.data)(\/|$)/i;
+  /(^|\/)(\.git|\.env[^/]*|\.ssh|\.codex|\.claude|\.cursor|\.copilot|\.opencode|\.aws|\.gemini|\.agy|\.npmrc|auth\.json|credentials[^/]*|.*\.(pem|key|pfx)|node_modules|\.data)(\/|$)/i;
 function file(root, name) {
   if (
     !name ||
@@ -41,13 +46,13 @@ function file(root, name) {
     name.includes(":") ||
     name.split("/").some((x) => !x || /[ .]$/.test(x))
   )
-    throw Error("不允许的文件路径");
+    throw Error(t("disallowedFilePath"));
   let f = root;
   for (const part of name.split("/")) {
     f = path.join(f, part);
     const st = fs.lstatSync(f, { throwIfNoEntry: false });
     if (st?.isSymbolicLink() || (st?.nlink > 1 && st.isFile()))
-      throw Error("不支持链接文件 " + name);
+      throw Error(t("symlinkNotSupported", { name }));
   }
   return f;
 }
@@ -90,20 +95,19 @@ export function requireClean(root) {
   const files = projectFiles(root);
   if (files.length)
     throw Error(
-      "原项目有 " +
-        files.length +
-        " 项未提交变更（" +
-        files
-          .slice(0, 2)
-          .map((x) => x.name)
-          .join("、") +
-        (files.length > 2 ? " 等" : "") +
-        "）。请在「文件变更 → 原项目」检查并提交，或切换只读。",
+      t("uncommittedInRepo", {
+        count: files.length,
+        sample:
+          files
+            .slice(0, 2)
+            .map((x) => x.name)
+            .join(t("listSep")) + (files.length > 2 ? t("etcSuffix") : ""),
+      }),
     );
 }
 export function projectDiff(root, name) {
   const entry = projectFiles(root).find((f) => f.name === name);
-  if (!entry || entry.protected) throw Error("文件已变化或不支持预览");
+  if (!entry || entry.protected) throw Error(t("diffUnavailable"));
   const current = read(file(root, name));
   if (entry.code === "??")
     return createTwoFilesPatch(name, name, "", current ?? "");
@@ -122,9 +126,12 @@ export function projectDiff(root, name) {
   const cached = entry.staged ? diff("--cached") : "",
     working = diff();
   return (
-    [cached && "已暂存\n" + cached, working && "未暂存\n" + working]
+    [
+      cached && t("stagedLabel") + "\n" + cached,
+      working && t("unstagedLabel") + "\n" + working,
+    ]
       .filter(Boolean)
-      .join("\n\n") || "没有可预览的文本差异"
+      .join("\n\n") || t("noTextDiff")
   );
 }
 export function matchesFiles(root, files, field) {
@@ -156,7 +163,7 @@ export function canCommit(root, task, status) {
 }
 export function commitWriteback(root, task) {
   if (!canCommit(root, task, projectFiles(root)))
-    throw Error("原项目或暂存区已变化，只能提交原样写回的这一批文件");
+    throw Error(t("commitStateChanged"));
   const names = task.files.map((f) => f.name);
   git(root, "--literal-pathspecs", "add", "-A", "--", ...names);
   const staged = projectFiles(root);
@@ -168,7 +175,7 @@ export function commitWriteback(root, task) {
     headOf(root) !== task.appliedHead ||
     !matchesFiles(root, task.files, "after")
   )
-    throw Error("文件已变化，已停止提交。请检查 Git 暂存区");
+    throw Error(t("commitFileChanged"));
   git(
     root,
     "--literal-pathspecs",
@@ -193,22 +200,21 @@ export function snapshot(root, work, write) {
     if (!fs.existsSync(src)) continue;
     let st = fs.statSync(src);
     if (!st.isFile()) continue;
-    if ((total += st.size) > 150e6) throw Error("项目超过 150 MB");
+    if ((total += st.size) > 150e6) throw Error(t("projectOver150MB"));
     const dest = file(work, n);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     fs.copyFileSync(src, dest);
   }
   git(work, "-c", "core.autocrlf=false", "add", "-f", ".");
-  return dirty ? "已检测到未提交内容 · 只读副本" : "Git 工作区干净 · 独立副本";
+  return dirty ? t("snapshotDirtyReadOnly") : t("snapshotCleanCopy");
 }
 function read(f) {
   if (!fs.existsSync(f)) return null;
   const stat = fs.statSync(f);
-  if (!stat.isFile() || stat.size > 500000)
-    throw Error("仅支持 500 KB 内的文本变更");
+  if (!stat.isFile() || stat.size > 500000) throw Error(t("textLimit500KB"));
   const b = fs.readFileSync(f);
   if (b.includes(0) || !Buffer.from(b.toString()).equals(b))
-    throw Error("不支持二进制变更");
+    throw Error(t("binaryNotSupported"));
   return b.toString();
 }
 export function changes(work) {
@@ -224,17 +230,21 @@ export function changes(work) {
   )
     .split("\0")
     .filter((n) => n && !excluded.test(n));
-  if (names.length > 100) throw Error("变更超过 100 个文件，请分批执行");
+  if (names.length > 100) throw Error(t("tooManyChangedFiles"));
   return [...new Set(names)]
     .map((name) => {
       let before = null;
       if (git(work, "ls-files", "--", name))
-        before = execFileSync("git.exe", ["-C", work, "show", ":" + name], {
-          windowsHide: true,
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-          maxBuffer: 500000,
-        });
+        before = execFileSync(
+          gitCommand,
+          [...gitOptions, "-C", work, "show", ":" + name],
+          {
+            windowsHide: true,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+            maxBuffer: 500000,
+          },
+        );
       const after = read(file(work, name));
       const patch = createTwoFilesPatch(name, name, before ?? "", after ?? "");
       return {
@@ -258,22 +268,22 @@ export function changes(work) {
 export function apply(root, files, undo) {
   repo(root);
   if (undo && git(root, "diff", "--cached", "--name-only"))
-    throw Error("存在暂存修改，不能回滚");
+    throw Error(t("undoStagedBlocked"));
   if (!undo && git(root, "status", "--porcelain", "-uall"))
-    throw Error("工作区已变化，禁止覆盖");
+    throw Error(t("applyWorkspaceDirty"));
   const ops = files.map((c) => {
     const f = file(root, c.name),
       from = undo ? c.after : c.before,
       to = undo ? c.before : c.after;
     if (undo && to === null && git(root, "ls-files", "--", c.name))
-      throw Error("新增文件已被 Git 跟踪，禁止删除");
-    if (read(f) !== from) throw Error("文件已变化，禁止覆盖 " + c.name);
+      throw Error(t("undoTrackedBlocked"));
+    if (read(f) !== from) throw Error(t("applyFileChanged", { name: c.name }));
     if (!undo && from === null && git(root, "ls-files", "--", c.name))
-      throw Error("禁止覆盖已跟踪文件");
+      throw Error(t("applyOverwriteTracked"));
     return { f, from, to };
   });
   for (const { f, from, to } of ops) {
-    if (read(f) !== from) throw Error("检测到并发变更");
+    if (read(f) !== from) throw Error(t("concurrentEditDetected"));
     if (to === null) fs.unlinkSync(f);
     else {
       fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -287,7 +297,7 @@ export function prepareSession(c, dir, log, move = fs.renameSync) {
   if (fs.existsSync(root)) {
     try {
       if (c.abandoned)
-        throw Object.assign(Error("上次中断"), { code: "EBUSY" });
+        throw Object.assign(Error(t("previousInterrupted")), { code: "EBUSY" });
       move(root, path.join(dir, "previous"));
     } catch (e) {
       if (!["EPERM", "EACCES", "EBUSY", "ENOTEMPTY", "EEXIST"].includes(e.code))
@@ -296,7 +306,7 @@ export function prepareSession(c, dir, log, move = fs.renameSync) {
       root = path.join(base, c.folder);
       c.sessions = {};
       c.meters = {};
-      log("旧副本仍被占用或上次中断，已保留原副本并切换新目录 · " + e.code);
+      log(t("sessionRotated", { code: e.code }));
     }
   } else {
     c.sessions = {};

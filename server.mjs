@@ -1,3 +1,8 @@
+import {
+  executeBranches,
+  collectProposals,
+  releaseReadyBranches,
+} from "./parallel.mjs";
 import { monitor } from "./activity.mjs";
 import {
   compact,
@@ -27,16 +32,33 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { agents } from "./adapters.mjs";
+import { catalog, connection, capabilities } from "./catalog.mjs";
+import { mac } from "./platform.mjs";
+import { agents, ExternalACP, ChatAPI } from "./adapters.mjs";
 import {
   plan,
   extend,
   names,
   blocked,
   normalizeAgentOrder,
+  normalizeMode,
   requestBytes,
 } from "./schedule.mjs";
 import { snapshot, changes, repo, apply, data } from "./workspace.mjs";
+import {
+  t as tr,
+  LANGS,
+  getLang,
+  setLang,
+  normalizeLang,
+  localeOf,
+  agentName,
+  authorName,
+  stepTitleLabel,
+  defaultMemory,
+  isDefaultMemory,
+  buildInstructions,
+} from "./i18n.mjs";
 const port = Number(process.env.RELAY_PORT || 32741),
   host = "127.0.0.1:" + port;
 fs.mkdirSync(data, { recursive: true });
@@ -49,28 +71,20 @@ const db = new DatabaseSync(path.join(data, "relay.sqlite"));
 db.exec("CREATE TABLE IF NOT EXISTS relay(id INTEGER PRIMARY KEY, body TEXT)");
 const id = () => crypto.randomUUID(),
   now = Date.now;
-const memory = [
-  "项目目标",
-  "技术架构",
-  "当前版本",
-  "已完成任务",
-  "未完成任务",
-  "用户偏好",
-  "已知问题",
-  "关键决策",
-  "最近修改",
-  "测试结果",
-  "下一步计划",
-]
-  .map((x) => "## " + x + "\n")
-  .join("\n");
+function writeLangFile(lang) {
+  try {
+    fs.writeFileSync(path.join(data, "lang.txt"), normalizeLang(lang));
+  } catch {}
+}
 const state = JSON.parse(
   db.prepare("SELECT body FROM relay WHERE id=1").get()?.body || "null",
 ) || {
   projects: [],
   chats: [],
   usage: [],
+  connections: [],
   settings: {
+    lang: "en",
     save: false,
     compress: 1800,
     prefer: "agy",
@@ -82,9 +96,46 @@ delete state.settings.daily;
 delete state.settings.rounds;
 state.settings.efforts ??= {};
 state.settings.reserve ??= {};
-state.settings.agentOrder = normalizeAgentOrder(state.settings.agentOrder);
+state.settings.lang = normalizeLang(
+  state.settings.lang || process.env.RELAY_LANG || "en",
+);
+setLang(state.settings.lang);
+writeLangFile(state.settings.lang);
+function register(entry, key = "") {
+  const { id, kind, name } = entry;
+  if (kind === "web") return;
+  if (kind === "api") {
+    const adapter = new ChatAPI(entry);
+    if (key) adapter.configure(key);
+    agents[id] = adapter;
+    names[id] = name;
+  } else if (catalog[id]?.args) {
+    agents[id] = new ExternalACP(id);
+  }
+}
+// Existing installations keep their four channels and priority. New ones opt in.
+state.connections ??= normalizeAgentOrder(state.settings.agentOrder).map(
+  (id) => ({ kind: "account", id, name: names[id] }),
+);
+for (const entry of state.connections) register(entry);
+function syncOrder() {
+  const x = state.settings;
+  const enabled = state.connections
+    .filter((e) => e.kind !== "web")
+    .map((e) => e.id);
+  x.agentOrder = normalizeAgentOrder(x.agentOrder, enabled);
+  if (!enabled.includes(x.prefer) || capabilities(x.prefer).manual)
+    x.prefer = x.agentOrder.find((id) => !capabilities(id).manual) || "";
+}
+syncOrder();
 function create(name, dir) {
-  let p = { id: id(), name, dir: repo(dir), memory, summary: "" };
+  let p = {
+    id: id(),
+    name,
+    dir: repo(dir),
+    memory: defaultMemory(),
+    summary: "",
+  };
   projects.push(p);
   return chat(p);
 }
@@ -92,7 +143,7 @@ function chat(p) {
   let c = {
     id: id(),
     pid: p.id,
-    title: "新对话",
+    title: tr("newChat"),
     messages: [],
     tasks: [],
     sessions: {},
@@ -100,11 +151,13 @@ function chat(p) {
   chats.unshift(c);
   return c.id;
 }
-if (!projects.length) create("默认项目");
+if (!projects.length) create(tr("defaultProject"));
 for (const c of chats)
   for (const t of c.tasks) {
     t.title ??= c.messages
-      .find((x) => x.task === t.id && x.author === "用户")
+      .find(
+        (x) => x.task === t.id && (x.author === "用户" || x.author === "User"),
+      )
       ?.text.slice(0, 64);
     if (
       !t.corrected &&
@@ -124,7 +177,7 @@ for (const c of chats)
         m.error === t.steps[i]?.error &&
         t.steps.every((s, j) => j === i || s.state === "已完成")
       ) {
-        t.corrected = "已核对 Ollama 完成事件，旧版误将回复正文识别为错误";
+        t.corrected = tr("legacyOllamaCorrected");
         t.state = t.steps[i].state = "已完成";
         delete t.error;
         delete t.steps[i].error;
@@ -141,7 +194,7 @@ for (const c of chats)
       usage.some((u) => u.task === t.id && u.ok)
     ) {
       t.state = "已完成";
-      t.corrected = "已按只读步骤及调用完成记录修正旧版权限误报";
+      t.corrected = tr("legacyReadOnlyCorrected");
       delete t.error;
     }
     if (t.error) {
@@ -156,9 +209,14 @@ const jobs = new Map(),
   paused = new Set();
 const active = () => [...jobs.values()];
 const occupied = () =>
-  new Set(active().flatMap((j) => j.t.steps.map((s) => s.agent)));
+  new Set(
+    active().flatMap((j) =>
+      j.t.steps.filter((s) => !j.t.parallel || !s.end).map((s) => s.agent),
+    ),
+  );
 let changed = false,
-  detecting = false;
+  detecting = false,
+  detectAgain = false;
 function save() {
   db.prepare("INSERT OR REPLACE INTO relay VALUES(1,?)").run(
     JSON.stringify(state),
@@ -170,9 +228,10 @@ for (let c of chats)
     if (["执行中", "已暂停", "暂停中"].includes(t.state)) {
       c.abandoned = true;
       t.state = "已中断";
-      t.error = "服务重启，请检查后重新发送";
+      t.error = tr("serviceRestarted");
       for (let s of t.steps)
-        if (["执行中", "等待审批"].includes(s.state)) s.state = "已中断";
+        if (["执行中", "等待审批", "待执行"].includes(s.state))
+          s.state = "已中断";
     }
 for (const c of chats) {
   for (const key of Object.keys(c.sessions))
@@ -183,26 +242,36 @@ save();
 const approvals = new Approvals(save);
 function statuses() {
   return Object.fromEntries(
-    Object.entries(agents).map(([k, a]) => [k, a.get_status()]),
+    state.settings.agentOrder.map((k) => [k, agents[k].get_status()]),
   );
 }
 async function detect() {
-  if (detecting) return;
+  if (detecting) {
+    detectAgain = true;
+    return;
+  }
   detecting = true;
-  await Promise.all(
-    Object.values(agents).map(async (a) => {
+  const enabled = state.settings.agentOrder.map((k) => agents[k]);
+  await Promise.allSettled(
+    enabled.map(async (a) => {
       await a.detect();
       changed = true;
     }),
   );
   await Promise.allSettled(
-    [agents.codex, agents.agy].map(async (a) => {
-      await a.details();
-      changed = true;
-    }),
+    enabled
+      .filter((a) => a.details && state.settings.agentOrder.includes(a.id))
+      .map(async (a) => {
+        await a.details();
+        changed = true;
+      }),
   );
   detecting = false;
   changed = true;
+  if (detectAgain) {
+    detectAgain = false;
+    detect();
+  }
 }
 setInterval(() => {
   if (changed) {
@@ -219,6 +288,9 @@ setInterval(() => {
 function view() {
   return {
     ...state,
+    app: "Relay",
+    catalog,
+    names,
     detecting,
     approvals: approvals.view(),
     activeFull: active().some((j) => j.t.full),
@@ -257,15 +329,11 @@ function log(t, d) {
 function summary(c, n) {
   return c.messages
     .slice(-6)
-    .map((x) => x.author + " · " + x.text.slice(0, Math.floor(n / 6)))
+    .map(
+      (x) => authorName(x.author) + " · " + x.text.slice(0, Math.floor(n / 6)),
+    )
     .join("\n");
 }
-const controls = {
-  审查修改: "只读检查实现和需求。通过则首行仅写 PASS，否则列出具体问题。",
-  自动化测试:
-    "在当前副本执行合适的已有自动化测试，报告命令与真实结果。不能执行请明确写明。",
-  最终报告: "总结完成内容、实际测试结果及未解决问题，等待用户验收。",
-};
 async function execute(job, o) {
   const { p, c, t } = job,
     dir = path.join(data, "runs", t.id),
@@ -285,16 +353,21 @@ async function execute(job, o) {
       images = [];
     for (let f of o.files || []) {
       const bytes = Buffer.from(f.data, "base64");
-      if (bytes.length > 3000000) throw Error("附件过大");
+      if (bytes.length > 3000000) throw Error(tr("attachmentTooLarge"));
       if (/^image\/(png|jpeg|webp)$/.test(f.type)) {
-        if (t.steps[0].agent !== "codex") throw Error("图片仅支持首位为 Codex");
+        if (!capabilities(t.steps[0].agent).images)
+          throw Error(tr("imagesRequireCodex"));
         let dest = path.join(dir, id() + "." + f.type.split("/")[1]);
         fs.writeFileSync(dest, bytes);
         images.push(dest);
       } else {
         if (bytes.includes(0) || bytes.length > 24000)
-          throw Error("请使用 24 KB 内文本附件");
-        attachment += "\n附件 " + f.name + "\n" + bytes.toString();
+          throw Error(tr("textAttachmentLimit"));
+        attachment +=
+          "\n" +
+          tr("attachmentLabel", { name: f.name }) +
+          "\n" +
+          bytes.toString();
       }
     }
     let handoff = "",
@@ -303,7 +376,7 @@ async function execute(job, o) {
         : settings.compress;
     const parallel = t.parallel;
     const end = c.messages.length - 1;
-    if (compact(c, settings, "", end)) log(t, "已自动压缩历史，原文保留");
+    if (compact(c, settings, "", end)) log(t, tr("autoCompactedOriginalKept"));
     const originalHistory = history(c, end);
     c.meters ??= {};
     c.samples ??= {};
@@ -311,6 +384,14 @@ async function execute(job, o) {
     const perform = async (i, workdir) => {
       const cwd = workdir;
       const s = t.steps[i];
+      if (job.waiting.has(s)) {
+        await new Promise((wake) => job.waiting.set(s, wake));
+        if (job.stop) {
+          s.state = "已停止";
+          s.end = now();
+          return;
+        }
+      }
       let a = agents[s.agent];
       const run = {
         step: s,
@@ -319,9 +400,9 @@ async function execute(job, o) {
           log(
             t,
             "[" +
-              names[s.agent] +
+              agentName(s.agent, getLang(), names) +
               "] " +
-              new Date().toLocaleTimeString("zh-CN", { hour12: false }) +
+              new Date().toLocaleTimeString(localeOf(), { hour12: false }) +
               " · " +
               line,
           ),
@@ -344,23 +425,23 @@ async function execute(job, o) {
       run.cancel = () => {
         approvals.cancel(run);
         a?.cancel_task(run);
-        interrupt?.(Error("任务中断"));
+        interrupt?.(Error(tr("taskInterrupted")));
       };
       let m, u;
       job.workers.add(run);
       try {
-        if (job.stop) throw Error("已停止");
+        if (job.stop) throw Error(tr("taskStopped"));
         if (job.pause) {
           t.state = "已暂停";
           save();
           await new Promise((r) => (job.wake = r));
-          if (job.stop) throw Error("已停止");
+          if (job.stop) throw Error(tr("taskStopped"));
           t.state = "执行中";
         }
         a = agents[s.agent];
         let model =
           settings.models[s.agent] ||
-          (s.agent === "local" || s.agent === "deepseek"
+          (!capabilities(s.agent).write || s.agent === "deepseek"
             ? a.status.models[0]
             : "");
         const effort = settings.efforts?.[s.agent] || "";
@@ -376,10 +457,17 @@ async function execute(job, o) {
           time: now(),
           task: t.id,
           stage: s.title,
+          kind: s.kind,
+          write: s.write,
           model,
         };
         c.messages.push(m);
-        if (!a?.status.ok) throw Error(names[s.agent] + " 不可用，请重新检测");
+        if (!a?.status.ok)
+          throw Error(
+            tr("agentUnavailableRedetect", {
+              agent: agentName(s.agent, getLang(), names),
+            }),
+          );
         const reason = blocked(s.agent, settings, a.status);
         if (reason) throw Error(reason);
         if (
@@ -388,44 +476,26 @@ async function execute(job, o) {
             model || a.status.defaultModel || "default"
           ]?.includes(effort)
         )
-          throw Error("所选模型的思考档位不可用，请刷新模型看板");
+          throw Error(tr("effortUnavailableRefresh"));
         if (model && s.agent !== "codex" && !a.status.models.includes(model))
-          throw Error("模型不可用，请重新选择");
+          throw Error(tr("modelUnavailableReselect"));
         u = {
           time: now(),
           agent: s.agent,
-          model: model || "CLI 默认",
+          model: model || tr("cliDefault"),
           effort,
           task: t.id,
           mode: t.mode,
         };
         usage.unshift(u);
         save();
-        const instructions = [
-          parallel
-            ? `你是 ${names[s.agent]}。本条群聊由各成员独立回答。只做分配给你和全体的任务，其他成员会自行处理他们的部分。`
-            : "",
-          s.title === "制定方案"
-            ? "仅给简短方案，不执行任何工具。"
-            : s.title === "审查修改" || s.title === "最终报告"
-              ? "仅依据交接中提供的文本与 diff，不调用工具。若材料不足以复核，请明确指出。"
-              : "",
-          s.agent === "local"
-            ? "你仅负责文本问答，不能操作电脑。"
-            : "你在 Relay 独立副本中。仅限当前目录，不得触及原目录、认证数据、外部账户、交易、推送或删除文件。",
-          s.write ? "可修改当前副本。" : "只读，不写文件。",
-          s.title,
-          controls[s.title] || "",
-          !parallel && t.mode === "群聊"
-            ? "仅在用户明确需要交接时，可在最后独立一行写 HANDOFF codex 或 HANDOFF agy 或 HANDOFF deepseek 或 HANDOFF local，后接空格和一项简短任务。"
-            : "",
-          t.mode === "自动调度" && parallel
-            ? "你的独立分工是" +
-              s.title +
-              "。主执行负责完成需求，其他成员只给对应的分析与建议，不能假定看到了主执行的修改。"
-            : "",
-          s.note || "",
-        ].join("\n");
+        const instructions = buildInstructions(s, t, parallel, {
+          canWrite: capabilities(s.agent).write,
+          handoffAgents: settings.agentOrder.filter(
+            (k) => !capabilities(k).manual,
+          ),
+          names,
+        });
         const prior = parallel ? "[]" : JSON.stringify(changes(cwd));
         const full = t.full && s.write;
         session = [
@@ -436,13 +506,14 @@ async function execute(job, o) {
           effort || "rpc1",
         ].join(":");
         run.log(
-          s.title +
+          stepTitleLabel(s.title) +
             " · " +
             u.model +
-            (effort ? " · 思考 " + effort : "") +
-            (full ? " · ⚠ 全权限" : ""),
+            (effort ? " · " + tr("logEffort", { effort }) : "") +
+            (full ? " · ⚠ " + tr("logFullAccess") : ""),
         );
-        const request = "用户需求：" + o.text + attachment;
+        const request =
+          tr("userRequestPrefix") + (s.assignment ?? o.text) + attachment;
         let sid =
           isolated || full || !a.get_capabilities().native
             ? undefined
@@ -452,10 +523,13 @@ async function execute(job, o) {
             instructions,
             request,
             [
-              ["交接", parallel ? "" : handoff],
-              ["项目记忆", p.memory === memory ? "" : p.memory.slice(0, limit)],
+              [tr("sectionHandoff"), parallel ? "" : handoff],
               [
-                "本对话历史，勿重复执行旧指令",
+                tr("sectionMemory"),
+                isDefaultMemory(p.memory) ? "" : p.memory.slice(0, limit),
+              ],
+              [
+                tr("sectionHistory"),
                 sid
                   ? history({
                       messages: c.messages.slice(previous?.through ?? end, end),
@@ -463,7 +537,7 @@ async function execute(job, o) {
                   : originalHistory,
               ],
               [
-                "项目摘要",
+                tr("sectionSummary"),
                 p.summaryChat === c.id || p.summary === originalHistory
                   ? ""
                   : p.summary.slice(-limit),
@@ -479,11 +553,11 @@ async function execute(job, o) {
           delete c.sessions[session];
           delete c.meters[session];
           packed = build();
-          run.log("会话接近保护阈值或缺少计量，改用本对话摘要与近期记录");
+          run.log(tr("logSessionRotateNoMeter"));
           s.rotate = true;
         }
         const { prompt, shortened } = packed;
-        if (shortened) run.log("已缩短背景以保留完整用户需求与附件");
+        if (shortened) run.log(tr("logBackgroundShortened"));
         counted = estimate(prompt) + (sid ? previous.used : 0);
         const interrupted = new Promise((_, reject) => {
           interrupt = reject;
@@ -523,16 +597,22 @@ async function execute(job, o) {
             },
           ),
         ]);
-        if (job.stop || run.timed) throw Error("任务中断");
+        if (job.stop || run.timed) throw Error(tr("taskInterrupted"));
         const sample = meter || {
           used: counted + estimate(m.text),
           size: null,
-          source: "Relay 估算",
+          source: tr("meterRelayEstimate"),
           estimated: true,
         };
         const rotate = !!result.sid && pressure(sample);
         c.samples[s.agent] = { ...sample, model, at: now(), rotate };
-        if (!isolated && !t.full && result.sid && !rotate) {
+        if (
+          !isolated &&
+          !t.full &&
+          a.get_capabilities().native &&
+          result.sid &&
+          !rotate
+        ) {
           c.sessions[session] = result.sid;
           c.meters[session] = { ...sample, through: c.messages.indexOf(m) + 1 };
         } else {
@@ -540,25 +620,25 @@ async function execute(job, o) {
           delete c.meters[session];
           if (rotate) {
             s.rotate = true;
-            run.log("会话已达保护阈值，下次将自动换新并带上压缩后的历史");
+            run.log(tr("logSessionRotateAtThreshold"));
           }
         }
         u.tokens = a.get_usage(result);
         if (
           s.title === "自动化测试" &&
-          /未执行|未运行|无法执行|不能执行|未能运行|没有运行|未能执行|not run|could not run/i.test(
+          /未执行|未运行|无法执行|不能执行|未能运行|没有运行|not run|could not run|unable to run|did not run|skipped/i.test(
             m.text,
           )
         )
-          t.testWarning = "未验证自动化测试，请人工检查";
+          t.testWarning = tr("testNotVerifiedWarning");
         const files = changes(cwd);
-        if (s.write || !parallel) t.files = files;
+        if (!parallel) t.files = files;
         if (s.warning && s.title === "自动化测试")
-          t.testWarning = "测试有工具报错，请人工核实";
+          t.testWarning = tr("testToolErrorWarning");
         if (s.write && JSON.stringify(files) === prior)
-          run.log("副本没有文件变化");
+          run.log(tr("logNoFileChangesInCopy"));
         if (!s.write && JSON.stringify(files) !== prior)
-          throw Error("只读阶段检测到副本写入，已中止");
+          throw Error(tr("readOnlyWriteDetected"));
         const bundle = {
           from: m.author,
           stage: s.title,
@@ -573,11 +653,15 @@ async function execute(job, o) {
         fs.writeFileSync(file, JSON.stringify(bundle, null, 2));
         if (!parallel) {
           handoff = fs.readFileSync(file, "utf8");
-          extend(t, i, m.text);
+          extend(t, i, m.text, settings.agentOrder);
         }
         s.state =
           t.testWarning && s.title === "自动化测试" ? "未验证" : "已完成";
-        log(t, "✓ " + m.author + " · 完成");
+        log(
+          t,
+          "✓ " + agentName(s.agent, getLang(), names) + " · " + tr("logDone"),
+        );
+        if (parallel && s.write) return files;
       } catch (e) {
         if (session) {
           delete c.sessions[session];
@@ -586,11 +670,11 @@ async function execute(job, o) {
         if (job.stop || run.timed) c.abandoned = true;
         if (overflow(e.message)) s.rotate = true;
         const reason = job.stop
-          ? "用户停止"
+          ? tr("reasonUserStopped")
           : run.timed
             ? run.timed
             : overflow(e.message)
-              ? e.message + " · 已断开旧会话并压缩历史，请检查副本后分步继续"
+              ? e.message + " · " + tr("reasonOverflowDisconnected")
               : e.message;
         s.error = reason;
         s.state = job.stop
@@ -607,6 +691,7 @@ async function execute(job, o) {
         approvals.cancel(run);
         job.workers.delete(run);
         s.end = now();
+        if (parallel) queueMicrotask(drain);
         if (u) {
           u.ms = s.end - s.start;
           u.ok = s.state === "已完成";
@@ -615,21 +700,16 @@ async function execute(job, o) {
       }
     };
     if (parallel) {
-      const paths = t.steps.map((s, i) => {
-        if (i === 0) return cwd;
-        const dest = path.join(root, "parallel-" + s.agent);
-        fs.cpSync(cwd, dest, { recursive: true });
-        return dest;
-      });
-      await Promise.allSettled(paths.map((dir, i) => perform(i, dir)));
-      if (job.stop) throw Error("已停止");
+      const branches = await executeBranches(t.steps, cwd, perform);
+      if (job.stop) throw Error(tr("taskStopped"));
+      t.files = collectProposals(branches);
       const failures = t.steps.filter((s) => s.error);
       if (failures.length) {
         t.error = failures
-          .map((s) => names[s.agent] + " · " + s.error)
+          .map((s) => agentName(s.agent, getLang(), names) + " · " + s.error)
           .join("\n");
         t.state = failures.length === initial ? "失败" : "部分完成";
-        if (t.files.length && t.steps[0].state === "已完成")
+        if (t.files.length && !failures.some((s) => s.write))
           t.state = "等待验收";
         if (failures.length < initial) {
           p.summary = summary(c, limit);
@@ -649,7 +729,7 @@ async function execute(job, o) {
     p.summary = summary(c, limit);
     p.summaryChat = c.id;
   } catch (e) {
-    t.error = job.stop ? "用户停止" : e.message;
+    t.error = job.stop ? tr("reasonUserStopped") : e.message;
     t.state = job.stop
       ? "已停止"
       : /权限|permission|denied|approval|审批/i.test(t.error)
@@ -659,7 +739,8 @@ async function execute(job, o) {
     if (s) s.state = t.state;
     log(t, t.error);
     try {
-      if (cwd && fs.existsSync(path.join(cwd, ".git"))) t.files = changes(cwd);
+      if (!t.parallel && cwd && fs.existsSync(path.join(cwd, ".git")))
+        t.files = changes(cwd);
     } catch {}
   } finally {
     t.end = now();
@@ -669,9 +750,13 @@ async function execute(job, o) {
     }
     if (t.mode === "交叉复核" && t.error && !job.stop) t.report = report(t);
     if (
-      compact(c, settings, t.steps.some((s) => s.rotate) ? "原生会话保护" : "")
+      compact(
+        c,
+        settings,
+        t.steps.some((s) => s.rotate) ? tr("reasonNativeSessionGuard") : "",
+      )
     )
-      log(t, "已自动压缩本对话历史 · 原始记录保留");
+      log(t, tr("autoCompactedOriginalKept"));
     jobs.delete(t.id);
     queueMicrotask(drain);
     save();
@@ -679,6 +764,8 @@ async function execute(job, o) {
 }
 function stop(job) {
   job.stop = true;
+  for (const wake of job.waiting.values()) wake?.();
+  job.waiting.clear();
   for (const run of job.workers) run.cancel();
   job.wake?.();
 }
@@ -688,26 +775,31 @@ function stop(job) {
 function dispatch(c, p, o, enqueue = true) {
   const queue = queues.get(c.id) || [];
   const busy = occupied();
+  const size = requestBytes(o);
+  if (size > 28000) throw Error(tr("requestTooLongKeepDraft"));
   const steps = plan(o, state.settings, statuses(), busy);
+  if (o.full && steps.some((s) => s.write && !capabilities(s.agent).full))
+    throw Error(tr("agentDoesNotSupportFull"));
   if (steps.length === 1) {
     const k = steps[0].agent;
     const why = blocked(k, state.settings, agents[k]?.status);
     if (why) throw Error(why);
-    if (k === "local" && o.write) throw Error("本地模型仅支持只读问答");
+    if (!capabilities(k).write && o.write) throw Error(tr("agentReadOnlyOnly"));
+    if (capabilities(k).manual && !agents[k].status.ok)
+      throw Error(tr("setApiKeyFirst"));
   }
   if (
     o.full &&
     (o.full !== true || o.write !== true || !steps.some((s) => s.write))
   )
-    throw Error("全权限需要支持工具的开发执行者");
+    throw Error(tr("fullRequiresDevAgent"));
   const cap = steps.every((s) => s.agent === "local") ? 2800 : 28000;
-  const size = requestBytes(o);
-  if (size > cap) throw Error("本次需求和文本附件过长，请分段发送，输入已保留");
+  if (size > cap) throw Error(tr("requestTooLongKeepDraft"));
   if (
     o.files?.some((f) => /^image\//.test(f.type)) &&
-    steps[0].agent !== "codex"
+    !capabilities(steps[0].agent).images
   )
-    throw Error("图片附件需要先选择 Codex");
+    throw Error(tr("imagesRequireCodexSelect"));
   // Reject before adding a task or consuming the user's draft. Snapshot rechecks.
   if (o.write) requireClean(p.dir);
   const concurrent = ["多模型", "自动调度"].includes(o.mode);
@@ -723,7 +815,9 @@ function dispatch(c, p, o, enqueue = true) {
     paused.has(c.id) ||
     (enqueue && queue.length) ||
     blockedByJob ||
-    steps.some((s) => busy.has(s.agent))
+    (concurrent
+      ? steps.every((s) => busy.has(s.agent))
+      : steps.some((s) => busy.has(s.agent)))
   ) {
     if (!enqueue) return null;
     const entry = { id: id(), o };
@@ -731,9 +825,10 @@ function dispatch(c, p, o, enqueue = true) {
     queues.set(c.id, queue);
     return { queued: entry.id };
   }
+  for (const step of steps) step.agentName = names[step.agent];
   const t = {
     full: o.full === true,
-    parallel: o.mode === "群聊" || (o.mode === "自动调度" && steps.length > 1),
+    parallel: o.mode === "群聊" || (concurrent && steps.length > 1),
     title: o.text.slice(0, 64),
     id: id(),
     steps,
@@ -752,13 +847,17 @@ function dispatch(c, p, o, enqueue = true) {
     task: t.id,
     files: o.files?.map((f) => f.name),
   });
-  const job = { p, c, t, workers: new Set() };
+  const waiting = new Map(
+    steps.filter((s) => busy.has(s.agent)).map((s) => [s, null]),
+  );
+  const job = { p, c, t, workers: new Set(), waiting };
   jobs.set(t.id, job);
   save();
   void execute(job, o);
   return { tid: t.id };
 }
 function drain() {
+  releaseReadyBranches(active());
   for (const [cid, queue] of queues) {
     const c = chats.find((x) => x.id === cid);
     const p = projects.find((x) => x.id === c?.pid);
@@ -795,7 +894,7 @@ async function action(o) {
     ].includes(o.op) &&
     (!c || p?.id !== c.pid)
   )
-    throw Error("对话或项目已变化");
+    throw Error(tr("chatOrProjectChanged"));
   switch (o.op) {
     case "approvalBatch":
       approvals.answerBatch(o);
@@ -805,13 +904,28 @@ async function action(o) {
       break;
     case "projectMode":
       if (!p || p.archived || !["read", "write"].includes(o.mode))
-        throw Error("项目权限无效");
+        throw Error(tr("invalidProjectMode"));
       p.defaultWrite = o.mode === "write";
       break;
     case "detect":
       detect();
       break;
     case "folder": {
+      if (mac) {
+        const { stdout } = await promisify(execFile)("/usr/bin/osascript", [
+          "-e",
+          "try",
+          "-e",
+          "return POSIX path of (choose folder)",
+          "-e",
+          "on error number -128",
+          "-e",
+          'return ""',
+          "-e",
+          "end try",
+        ]);
+        return { dir: stdout.trimEnd() };
+      }
       const { stdout } = await promisify(execFile)(
         "powershell.exe",
         [
@@ -828,7 +942,7 @@ async function action(o) {
       return { dir: stdout.trim() };
     }
     case "create":
-      result.cid = create(o.name.trim() || "新项目", o.dir);
+      result.cid = create(o.name.trim() || tr("newProjectDefault"), o.dir);
       break;
     case "chat":
       result.cid = chat(p);
@@ -841,7 +955,7 @@ async function action(o) {
         active().some((j) => j.p === p) ||
         chats.some((x) => x.pid === p.id && queues.has(x.id))
       )
-        throw Error("项目使用中");
+        throw Error(tr("projectInUse"));
       p.archived = !p.archived;
       break;
     case "pin":
@@ -854,7 +968,7 @@ async function action(o) {
         queues.has(c.id) ||
         !o.confirm
       )
-        throw Error("无法删除");
+        throw Error(tr("cannotDeleteChat"));
       chats.splice(chats.indexOf(c), 1);
       break;
     case "memory":
@@ -864,14 +978,22 @@ async function action(o) {
       break;
     case "compact":
       if (!c || active().some((j) => j.c === c))
-        throw Error("请等待当前对话执行结束");
-      compact(c, state.settings, "手动压缩");
+        throw Error(tr("waitChatFinish"));
+      compact(c, state.settings, tr("compactManualReason"));
       break;
     case "reset":
-      if (active().some((j) => j.c === c)) throw Error("请先停止任务");
+      if (active().some((j) => j.c === c)) throw Error(tr("stopTaskFirst"));
       c.sessions = {};
       c.meters = {};
       break;
+    case "lang": {
+      if (!LANGS.includes(o.lang)) throw Error(tr("invalidLanguage"));
+      state.settings.lang = o.lang;
+      setLang(o.lang);
+      writeLangFile(o.lang);
+      result = { lang: o.lang };
+      break;
+    }
     case "settings": {
       let x = o.settings;
       delete x.daily;
@@ -881,20 +1003,24 @@ async function action(o) {
         x.compress < 300 ||
         x.compress > 8000
       )
-        throw Error("摘要长度超出范围");
+        throw Error(tr("summaryLengthRange"));
       if (
-        !Object.hasOwn(names, x.prefer) ||
+        (x.prefer &&
+          (!state.settings.agentOrder.includes(x.prefer) ||
+            capabilities(x.prefer).manual)) ||
         !x.models ||
         Object.values(x.models).some((v) => v && !/^[\w.:/-]{1,120}$/.test(v))
       )
-        throw Error("模型设置无效");
+        throw Error(tr("invalidModelSettings"));
+      if (x.lang != null && !LANGS.includes(x.lang))
+        throw Error(tr("invalidLanguage"));
       if (
         x.threshold != null &&
         (!Number.isInteger(x.threshold) ||
           x.threshold < 4000 ||
           x.threshold > 128000)
       )
-        throw Error("自动压缩阈值应在 4000 到 128000 之间");
+        throw Error(tr("thresholdRange"));
       for (const [k, v] of Object.entries(x.reserve || {})) {
         if (
           !["codex", "agy"].includes(k) ||
@@ -902,7 +1028,7 @@ async function action(o) {
           v < 0 ||
           v > 100
         )
-          throw Error("保留线必须在 0 到 100 之间");
+          throw Error(tr("reserveRange"));
       }
       for (const [k, v] of Object.entries(x.efforts || {})) {
         const info = agents[k]?.status;
@@ -918,9 +1044,44 @@ async function action(o) {
             x.models[k] === state.settings.models[k]
           )
         )
-          throw Error("思考强度不可用，请刷新");
+          throw Error(tr("effortUnavailableRefresh"));
       }
-      state.settings = { ...x, agentOrder: state.settings.agentOrder };
+      const nextLang =
+        x.lang != null ? normalizeLang(x.lang) : state.settings.lang;
+      const {
+        compress,
+        threshold,
+        save,
+        prefer,
+        models,
+        efforts = {},
+        reserve = {},
+      } = x;
+      if (
+        [models, efforts, reserve].some(
+          (field) =>
+            !field ||
+            typeof field !== "object" ||
+            Array.isArray(field) ||
+            Object.keys(field).some(
+              (id) => !state.settings.agentOrder.includes(id),
+            ),
+        )
+      )
+        throw Error(tr("settingsMembersChanged"));
+      setLang(nextLang);
+      writeLangFile(nextLang);
+      state.settings = {
+        compress,
+        threshold,
+        save,
+        prefer,
+        models,
+        efforts,
+        reserve,
+        lang: nextLang,
+        agentOrder: state.settings.agentOrder,
+      };
       break;
     }
     case "accept":
@@ -952,7 +1113,7 @@ async function action(o) {
       return { name: o.name, patch: projectDiff(p.dir, o.name) };
     case "commitWriteback":
       if (!t || active().some((j) => j.p === p) || o.confirm !== true)
-        throw Error("当前不能提交");
+        throw Error(tr("cannotCommitNow"));
       t.commit = commitWriteback(p.dir, t);
       t.state = "已提交";
       result = { commit: t.commit };
@@ -966,17 +1127,61 @@ async function action(o) {
         !t?.files.length ||
         t.state !== (undo ? "已应用" : "等待验收")
       )
-        throw Error("当前不可操作");
+        throw Error(tr("actionUnavailableNow"));
       const head = headOf(p.dir);
       if (undo && t.appliedHead && head !== t.appliedHead)
-        throw Error("已切换或提交版本，禁止回滚");
+        throw Error(tr("undoBranchMoved"));
       apply(p.dir, t.files, undo);
       if (!undo) t.appliedHead = head;
       t.state = undo ? "已回滚" : "已应用";
       break;
     }
+    case "addAgent": {
+      const entry = connection(o.entry || {}, state.connections);
+      if (entry.kind !== "web" && (jobs.size || queues.size))
+        throw Error(tr("waitTasksBeforeAgentChange"));
+      register(entry, o.key);
+      state.connections.push(entry);
+      syncOrder();
+      if (entry.kind === "account") detect();
+      result.id = entry.id;
+      break;
+    }
+    case "apiKey": {
+      const item = state.connections.find(
+        (e) => e.id === o.id && e.kind === "api",
+      );
+      if (!item || !o.key || occupied().has(o.id))
+        throw Error(tr("checkConnectionStateAndKey"));
+      agents[o.id].configure(o.key);
+      break;
+    }
+    case "removeAgent": {
+      const entry = state.connections.find((e) => e.id === o.id);
+      if (!entry) throw Error(tr("connectionNotFound"));
+      if (entry.kind !== "web") {
+        if (jobs.size || queues.size)
+          throw Error(tr("waitTasksBeforeAgentChange"));
+        for (const field of ["models", "efforts", "reserve"])
+          delete state.settings[field][o.id];
+        for (const chat of chats) {
+          for (const key of Object.keys(chat.sessions))
+            if (key.startsWith(o.id + ":")) delete chat.sessions[key];
+        }
+        if (entry.kind === "api") {
+          delete agents[o.id];
+          delete names[o.id];
+        }
+      }
+      state.connections = state.connections.filter((e) => e.id !== o.id);
+      syncOrder();
+      break;
+    }
     case "agentOrder":
-      state.settings.agentOrder = normalizeAgentOrder(o.order);
+      state.settings.agentOrder = normalizeAgentOrder(
+        o.order,
+        state.settings.agentOrder,
+      );
       drain();
       break;
     case "queueMove":
@@ -984,15 +1189,15 @@ async function action(o) {
     case "queuePause":
     case "queueStart": {
       const queue = queues.get(c?.id);
-      if (!queue) throw Error("队列已变化");
+      if (!queue) throw Error(tr("queueChanged"));
       if (o.op === "queueStart") paused.delete(c.id);
       else if (o.op === "queuePause") paused.add(c.id);
       else {
         const index = queue.findIndex((x) => x.id === o.id);
-        if (index < 0) throw Error("该消息已出队");
+        if (index < 0) throw Error(tr("queueMessageDequeued"));
         if (o.op === "queueMove") {
           if (!Number.isInteger(o.to) || o.to < 0 || o.to >= queue.length)
-            throw Error("队列位置无效");
+            throw Error(tr("queuePositionInvalid"));
           queue.splice(o.to, 0, queue.splice(index, 1)[0]);
         } else queue.splice(index, 1);
         if (!queue.length) {
@@ -1008,13 +1213,11 @@ async function action(o) {
         !running ||
         running.stop ||
         t.full ||
+        t.steps.some((s) => s.write && !capabilities(s.agent).full) ||
         !t.steps.some((s) => s.write && !s.end)
       )
-        throw Error("当前没有可切换的开发步骤");
-      log(
-        t,
-        "用户开启本任务全权限 · 现有 CLI 保留启动时沙箱，开发步骤免 Relay 审批",
-      );
+        throw Error(tr("noDevStepToUpgrade"));
+      log(t, tr("logUserEnabledFull"));
       approvals.enableFull(running);
       break;
     case "send": {
@@ -1024,32 +1227,38 @@ async function action(o) {
         p.archived ||
         typeof o.text !== "string" ||
         !o.text.trim() ||
-        !Object.hasOwn(names, o.target) ||
+        !state.settings.agentOrder.includes(o.target) ||
         (o.write != null && typeof o.write !== "boolean")
       )
-        throw Error("请先选择有效项目和智能体");
-      if (o.mode === "单模型" && o.text.includes("@全部")) o.mode = "群聊";
+        throw Error(tr("selectValidProjectAndAgent"));
+      o.mode = normalizeMode(o.mode);
+      const hasAll =
+        o.text.includes("@全部") || /@all(?![a-z0-9_])/i.test(o.text);
+      if (capabilities(o.target).manual && o.mode === "单模型" && hasAll)
+        throw Error(tr("apiSingleModelOnly"));
+      if (o.mode === "单模型" && hasAll) o.mode = "群聊";
       result = dispatch(c, p, o);
       break;
     }
     case "extend": {
-      if (!running || running.t !== t) throw Error("当前任务已结束");
+      if (!running || running.t !== t) throw Error(tr("taskAlreadyEnded"));
       const worker = [...running.workers].find(
         (w) => w.step === t.steps[o.step],
       );
-      if (!worker || !worker.step.deadline) throw Error("当前阶段无需延长");
+      if (!worker || !worker.step.deadline)
+        throw Error(tr("stageNeedsNoExtend"));
       worker.touch();
-      worker.log("用户已延长等待");
+      worker.log(tr("logUserExtended"));
       break;
     }
     case "stop":
-      if (!running) throw Error("任务已结束");
+      if (!running) throw Error(tr("taskAlreadyEnded"));
       stop(running);
       break;
     case "pause":
       if (running) {
         if (running.t.parallel || !t.steps.some((s) => s.state === "待执行"))
-          throw Error("没有后续阶段，可暂停待发布队列");
+          throw Error(tr("noRemainingStagesToPause"));
         running.pause = true;
         running.t.state = "暂停中";
       }
@@ -1057,8 +1266,13 @@ async function action(o) {
     case "resume":
       if (running) {
         if (o.target && (running.t.full || running.t.parallel))
-          throw Error("全权限或并行任务不能重新指定执行者");
-        if (o.target && Object.hasOwn(names, o.target)) {
+          throw Error(tr("cannotReassignFullOrParallel"));
+        if (o.target) {
+          if (
+            !state.settings.agentOrder.includes(o.target) ||
+            capabilities(o.target).manual
+          )
+            throw Error(tr("cannotHandoffToAgent"));
           let s = running.t.steps.find((x) => x.state === "待执行");
           if (
             s &&
@@ -1067,9 +1281,10 @@ async function action(o) {
                 j !== running && j.t.steps.some((x) => x.agent === o.target),
             )
           )
-            throw Error("该智能体忙碌中");
-          if (s && !(s.write && o.target === "local")) s.agent = o.target;
-          else if (s) throw Error("本地模型不能写入");
+            throw Error(tr("agentBusy"));
+          if (s && !(s.write && !capabilities(o.target).write))
+            Object.assign(s, { agent: o.target, agentName: names[o.target] });
+          else if (s) throw Error(tr("localCannotWrite"));
         }
         running.pause = false;
         running.wake?.();
@@ -1079,7 +1294,7 @@ async function action(o) {
       break;
     case "quitIdle":
       if (jobs.size || queues.size || approvals.view().length)
-        throw Error("存在运行中的任务或队列");
+        throw Error(tr("activeTasksOrQueueRunning"));
       setTimeout(() => process.exit(0), 300);
       break;
     case "shutdown":
@@ -1088,7 +1303,7 @@ async function action(o) {
       setTimeout(() => process.exit(0), 1200);
       break;
     default:
-      throw Error("未知操作");
+      throw Error(tr("unknownOp"));
   }
   save();
   return result;
@@ -1101,11 +1316,11 @@ http
         (req.headers.origin && req.headers.origin !== "http://" + host) ||
         req.headers["sec-fetch-site"] === "cross-site"
       )
-        throw Error("仅限本机同源");
+        throw Error(tr("localhostOnly"));
       res.setHeader("Cache-Control", "no-store");
       if (req.url === "/desktop")
         return res.end(
-          "Relay-Windows-1.1.0" +
+          "Relay-Windows-1.2.0" +
             (process.env.RELAY_PACKAGED ? "-portable" : ""),
         );
       res.setHeader(
@@ -1123,11 +1338,11 @@ http
         res.setHeader("Content-Type", "application/json");
         if (req.url === "/state") return res.end(JSON.stringify(view()));
         if (req.method !== "POST" || req.headers["x-relay"] !== "1")
-          throw Error("无效请求");
+          throw Error(tr("invalidRequest"));
         let chunks = [],
           len = 0;
         for await (const b of req) {
-          if ((len += b.length) > 8e6) throw Error("请求过大");
+          if ((len += b.length) > 8e6) throw Error(tr("requestTooLarge"));
           chunks.push(b);
         }
         return res.end(

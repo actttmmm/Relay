@@ -30,7 +30,7 @@ test("五种模式、群聊默认广播与多模型能力过滤", () => {
   );
   assert.throws(
     () => plan(group, settings, { codex: { ok: true } }),
-    /至少两位/,
+    /at least two/i,
   );
   assert.equal(
     plan({ ...group, mode: "多模型" }, settings, online, new Set(["agy"]))[0]
@@ -158,8 +158,9 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
   const calls = [];
   for (const [agent, adapter] of Object.entries(agents)) {
     t.mock.method(adapter, "detect", () => {
-      throw Error("unexpected detect");
+      return adapter.status;
     });
+    if (adapter.details) t.mock.method(adapter, "details", async () => {});
     adapter.status = { ok: true, models: ["fixture"] };
     t.mock.method(
       adapter,
@@ -204,8 +205,61 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
   const send = (mode, text, x = {}) =>
     action("send", { mode, text, target: "codex", write: true, ...x });
   const flush = () => new Promise((r) => setImmediate(r));
+  assert.deepEqual((await api()).settings.agentOrder, []);
+  assert.deepEqual((await api()).status, {});
+  await assert.rejects(send("单模型", "未添加"), /agent/i);
+  const add = (entry) => action("addAgent", { entry });
+  const web = await add({
+    kind: "web",
+    name: "链接",
+    url: "https://example.invalid",
+  });
+  await action("agentOrder", { order: [web.id, "codex"] });
+  assert.deepEqual((await api()).settings.agentOrder, []);
+  await action("removeAgent", web);
+  const entry = {
+    kind: "api",
+    name: "模型",
+    url: "https://example.invalid/v1",
+    model: "demo",
+  };
+  const model = await add(entry);
+  assert.equal((await api()).status[model.id].ok, false);
+  await assert.rejects(
+    send("单模型", "测试", { target: model.id, write: false }),
+    /API key/i,
+  );
+  await action("apiKey", { ...model, key: "fixture-not-a-secret" });
+  assert.equal(
+    JSON.stringify(await api()).includes("fixture-not-a-secret"),
+    false,
+  );
+  await assert.rejects(
+    send("单模型", "测试", { target: model.id }),
+    /read-only/i,
+  );
+  await action("removeAgent", model);
+  assert.deepEqual((await api()).settings.agentOrder, []);
+  for (const id of ["codex", "agy", "deepseek", "local"])
+    await add({ kind: "account", id });
+  await assert.rejects(
+    add({ kind: "account", id: "local" }),
+    /not been added/i,
+  );
+  await action("removeAgent", { id: "local" });
+  await action("agentOrder", { order: ["codex", "agy", "deepseek", "local"] });
+  assert.deepEqual((await api()).settings.agentOrder, [
+    "codex",
+    "agy",
+    "deepseek",
+  ]);
+  await add({ kind: "account", id: "local" });
   const group = await send("群聊", "一起执行");
   assert.equal(calls.length, 4);
+  await assert.rejects(
+    action("removeAgent", { id: "codex" }),
+    /Wait for active tasks/i,
+  );
   assert.equal(new Set(calls.map((x) => x.o.cwd)).size, 4);
   assert.equal(calls.filter((x) => x.o.write).length, 1);
   for (const call of calls) call.finish();
@@ -244,7 +298,7 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
   assert.equal(await pb, false);
   await flush();
   assert.equal(calls.at(-1).agent, "codex");
-  assert.match(calls.at(-1).o.prompt, /需求：等待可开发的执行者$/);
+  assert.match(calls.at(-1).o.prompt, /User request: 等待可开发的执行者$/);
   assert.equal((await chat()).queue.length, 0);
   calls.at(-1).finish();
   third.finish();
@@ -265,17 +319,55 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
   assert.equal((await chat()).tasks[0].id, start.tid);
   await action("queueStart");
   assert.equal(calls.at(-1).o.full, true);
-  assert.match(calls.at(-1).o.prompt, /需求：E$/);
+  assert.match(calls.at(-1).o.prompt, /User request: E$/);
   calls.at(-1).finish();
   await flush();
   assert.equal(calls.at(-1).o.full, false);
-  assert.match(calls.at(-1).o.prompt, /需求：D$/);
+  assert.match(calls.at(-1).o.prompt, /User request: D$/);
   calls.at(-1).finish();
   await flush();
   await send("自动调度", "修复代码", { full: true });
   assert.equal(calls.at(-1).o.full, true);
   calls.at(-1).finish();
   await flush();
+  for (const mode of ["自动调度", "多模型", "auto", "multi"]) {
+    const start = calls.length;
+    await send(mode, "创建 ledger.js；创建 view.js");
+    const pair = calls.slice(start);
+    assert.equal(pair.length, 2);
+    assert.ok(pair.every((x) => x.o.write));
+    assert.notEqual(pair[0].o.cwd, pair[1].o.cwd);
+    assert.ok(pair[0].o.prompt.endsWith("创建 ledger.js"));
+    assert.ok(pair[1].o.prompt.endsWith("创建 view.js"));
+    assert.equal((await chat()).tasks[0].parallel, true);
+    pair.forEach((x) => x.finish());
+    await flush();
+  }
+  for (const cancel of [false, true]) {
+    await send("多模型", "@codex 创建 busy.js");
+    const busy = calls.at(-1),
+      count = calls.length;
+    const batch = await send(
+      "自动调度",
+      "@codex 创建 next.js；@agy 创建 now.js",
+    );
+    assert.ok(batch.tid);
+    assert.equal(calls.length, count + 1);
+    assert.equal(calls.at(-1).agent, "agy");
+    if (cancel) await action("stop", batch);
+    else calls.at(-1).finish();
+    await flush();
+    busy.finish();
+    await flush();
+    assert.equal(calls.length, count + (cancel ? 1 : 2));
+    if (!cancel) {
+      assert.equal(calls.at(-1).agent, "codex");
+      assert.ok(calls.at(-1).o.prompt.endsWith("@codex 创建 next.js"));
+      calls.at(-1).finish();
+      await flush();
+    }
+    assert.equal((await chat()).activeIds.length, 0);
+  }
   const review = await send("交叉复核", "复核");
   await action("pause", review);
   calls.at(-1).finish();

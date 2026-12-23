@@ -1,3 +1,6 @@
+import { capabilities } from "./catalog.mjs";
+import { t } from "./i18n.mjs";
+
 // Only the live server can answer a pending RPC. Never persist blanket consent.
 export class Approvals {
   pending = new Map();
@@ -11,11 +14,11 @@ export class Approvals {
     if (job.stop || run.timed || run.finished) return Promise.resolve(false);
     job.t.toolRequests = (job.t.toolRequests || 0) + 1;
     if (job.t.full && step.write) {
-      run.log("全权限 · " + detail.kind);
+      run.log(t("logFullApproval", { kind: detail.kind }));
       return Promise.resolve(true);
     }
     if (detail.access === "read" && !detail.sensitive) {
-      run.log("副本内只读 · " + detail.kind);
+      run.log(t("logReadOnlySandbox", { kind: detail.kind }));
       return Promise.resolve(true);
     }
     const info = {
@@ -26,9 +29,14 @@ export class Approvals {
       agent: step.agent,
       write: step.write,
       kind: detail.kind,
+      type: detail.type || "",
       sensitive: !!detail.sensitive,
       edit: detail.access === "edit" && step.write && !detail.sensitive,
-      canUpgrade: !!step.write && !job.t.full,
+      canUpgrade:
+        !!step.write &&
+        capabilities(step.agent).full &&
+        !job.t.full &&
+        !job.t.steps?.some((s) => s.write && !capabilities(s.agent).full),
       detail: detail.detail || "",
       reason: detail.reason,
       cwd: detail.cwd || run.cwd,
@@ -51,7 +59,7 @@ export class Approvals {
       !info.sensitive &&
       (job.grants.has(key) || (scope && job.grants.has(scope)))
     ) {
-      run.log("本任务已获准 · " + info.kind);
+      run.log(t("logTaskGranted", { kind: info.kind }));
       return Promise.resolve(true);
     }
     return new Promise((resolve) => {
@@ -64,12 +72,12 @@ export class Approvals {
           step.state === "等待审批"
         )
           step.state = "执行中";
-        run.log((yes ? "已允许" : "已拒绝") + " · " + info.kind);
+        run.log((yes ? t("logAllowed") : t("logDenied")) + " · " + info.kind);
         this.save();
         resolve(yes);
       };
       this.pending.set(info.id, { info, run, settle, job, scope, key });
-      run.log("等待审批 · " + info.kind);
+      run.log(t("logWaitingApproval", { kind: info.kind }));
       this.save();
     });
   }
@@ -82,7 +90,7 @@ export class Approvals {
       (choice === "task" && entry.info.sensitive) ||
       (choice === "edits" && !entry.scope)
     )
-      throw Error("审批已过期或无效");
+      throw Error(t("approvalExpired"));
     entry.job.t.approvalActions = (entry.job.t.approvalActions || 0) + 1;
     if (choice === "edits" || choice === "task") {
       const field = choice === "edits" ? "scope" : "key";
@@ -114,10 +122,10 @@ export class Approvals {
       !["once", "deny"].includes(choice) ||
       new Set(items.map((v) => v.id)).size !== items.length
     )
-      throw Error("批量审批参数无效");
+      throw Error(t("approvalBatchInvalid"));
     const entries = items.map(({ id, tid }) => {
       const x = this.pending.get(id);
-      if (!x || x.info.tid !== tid) throw Error("审批已变化，请重新核对");
+      if (!x || x.info.tid !== tid) throw Error(t("approvalBatchChanged"));
       return x;
     });
     for (const job of new Set(entries.map((x) => x.job)))

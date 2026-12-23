@@ -1,14 +1,16 @@
 {
   "name": "relay",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "license": "MIT",
-  "description": "Relay · Windows 本地多智能体协作工作台",
+  "description": "Relay · Local multi-agent workbench for Windows & macOS",
   "main": "server.mjs",
   "scripts": {
     "desktop": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File desktop/build.ps1",
+    "package:mac": "tsc --noEmit && node desktop/macos.mjs",
     "package:win": "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File desktop/build.ps1 -Portable",
     "test": "node --test tests/*.test.mjs",
-    "start": "node server.mjs",
+    "start": "node start.mjs",
+    "stop": "node stop.mjs",
     "build": "tsc --noEmit && vite build",
     "test:ui": "node tests/ui.mjs"
   },
@@ -29,6 +31,7 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "fflate": "0.8.4",
     "playwright": "^1.66.1",
     "prettier": "^3.10.3",
     "typescript": "^7.1.2",

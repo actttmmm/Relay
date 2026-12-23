@@ -1,3 +1,4 @@
+import { Connections } from "./Connections";
 import { Board, Effort, selectModel } from "./Board";
 import React, { useState as use, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -63,21 +64,41 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { Changes, Review, Patch, useWorkspace } from "./Changes";
+import {
+  Lang,
+  DialogId,
+  normalizeLang,
+  t,
+  agentLabel,
+  agentShortLabel,
+  agentSubtitle,
+  authorLabel,
+  authorAgentKey,
+  isUserAuthor,
+  modeLabel,
+  modeShortLabel,
+  modeHint,
+  routeLabel,
+  panelTitle,
+  dialogTitle,
+  stateLabel,
+  stepLabel,
+  fileKindLabel,
+  approvalKindLabel,
+  statusVersionLabel,
+  contextReasonLabel,
+  meterSourceLabel,
+  projectNameLabel,
+  chatTitleLabel,
+  formatTime,
+  formatShortDateTime,
+  formatDateTime,
+  formatDuration,
+  formatFilesCount,
+} from "./i18n";
 import "./style.css";
-const labels: Record<string, string> = {
-  codex: "Codex",
-  agy: "Antigravity",
-  deepseek: "DeepSeek Harness",
-  local: "本地模型",
-};
-const modes: Record<string, string> = {
-  单模型: "单模型",
-  多模型: "多模型",
-  交叉复核: "交叉复核（单一任务接力复核）",
-  群聊: "群聊（并行任务）",
-  自动调度: "自动调度（按照模型能力向下分配任务）",
-};
-const panels = ["任务进度", "文件变更", "实时终端", "待审批", "模型看板"];
+const agentKeys = ["codex", "agy", "deepseek", "local"];
+const modeKeys = ["单模型", "多模型", "交叉复核", "群聊", "自动调度"];
 const icons = [ListChecks, Files, Terminal, ShieldCheck, Brain];
 const defaults = {
   left: 19,
@@ -89,14 +110,8 @@ const defaults = {
   hide: [] as number[],
   fold: [] as number[],
 };
-const time = (x: number) =>
-  new Date(x).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 const formatTokens = (n: number) =>
   n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
-const duration = (x: number) => Math.round(x / 1000) + " 秒";
 async function api(op: string, o: any = {}) {
   let r = await fetch("/action", {
     method: "POST",
@@ -107,7 +122,15 @@ async function api(op: string, o: any = {}) {
   if (!r.ok) throw Error(b.error);
   return b;
 }
-function Avatar({ a, size = 30 }: { a: string; size?: number }) {
+function Avatar({
+  a,
+  size = 30,
+  lang = "en",
+}: {
+  a: string;
+  size?: number;
+  lang?: Lang;
+}) {
   const [missing, setMissing] = use(false);
   const logo = (
     { codex: "codex.png", agy: "agy.svg", deepseek: "deepseek.png" } as Record<
@@ -115,29 +138,28 @@ function Avatar({ a, size = 30 }: { a: string; size?: number }) {
       string
     >
   )[a];
+  const label = agentLabel(lang, a);
   return (
     <span className={"avatar " + a} style={{ width: size, height: size }}>
       {a === "local" ? (
         <Box size={size * 0.66} />
       ) : logo && !missing && import.meta.env.VITE_RELAY_PUBLIC !== "1" ? (
-        <img
-          src={"/" + logo}
-          alt={labels[a]}
-          onError={() => setMissing(true)}
-        />
+        <img src={"/" + logo} alt={label} onError={() => setMissing(true)} />
       ) : logo ? (
-        <b style={{ fontSize: size * 0.43 }}>{labels[a][0]}</b>
+        <b style={{ fontSize: size * 0.43 }}>{label[0]}</b>
+      ) : a && a !== "user" ? (
+        <Box size={size * 0.66} />
       ) : null}
     </span>
   );
 }
-function Code({ children }: any) {
+function Code({ children, lang = "en" }: any) {
   const [ok, set] = use(false),
     ref = useRef<HTMLPreElement>(null);
   return (
     <pre ref={ref}>
       <button
-        title="复制代码"
+        title={t(lang, "copyCode")}
         onClick={() => {
           navigator.clipboard.writeText(ref.current!.innerText);
           set(true);
@@ -165,14 +187,14 @@ function App() {
         r: innerWidth < 1050 || saved.r,
       };
     });
-  const [dialog, show] = use(""),
+  const [dialog, show] = use<DialogId>(""),
     [form, edit] = use<any>({}),
     [notice, warn] = use(""),
     [search, find] = use(""),
     [online, connect] = use(true),
     [text, type] = use(""),
     [mode, choose] = use("单模型"),
-    [target, aim] = use("codex"),
+    [selected, aim] = use(""),
     [write, allow] = use(false),
     [danger, setDanger] = use(false),
     [files, attach] = use<any[]>([]),
@@ -181,10 +203,23 @@ function App() {
     [taskIndex, pick] = use(0),
     [tick, clock] = use(Date.now()),
     [menu, toggle] = use(""),
-    [multi, setMulti] = use(false),
+    [routing, setRouting] = use("smart"),
     [arch, archives] = use(false);
   const sending = useRef(false),
-    previousPending = useRef(false);
+    previousPending = useRef(false),
+    stateSeq = useRef(0);
+  async function syncState() {
+    const seq = ++stateSeq.current;
+    try {
+      const b = await (await fetch("/state")).json();
+      if (seq === stateSeq.current) {
+        set(b);
+        connect(true);
+      }
+    } catch {
+      connect(false);
+    }
+  }
   const input = useRef<HTMLTextAreaElement>(null),
     upload = useRef<HTMLInputElement>(null),
     scroll = useRef<HTMLDivElement>(null),
@@ -200,19 +235,9 @@ function App() {
     };
     small.addEventListener("change", syncPanels);
     medium.addEventListener("change", syncPanels);
-    let stream = new EventSource("/events"),
-      n = 0;
-    stream.onmessage = async () => {
-      let seq = ++n;
-      try {
-        let b = await (await fetch("/state")).json();
-        if (seq === n) {
-          set(b);
-          connect(true);
-        }
-      } catch {
-        connect(false);
-      }
+    let stream = new EventSource("/events");
+    stream.onmessage = () => {
+      syncState();
     };
     stream.onerror = () => connect(false);
     let timer = setInterval(() => clock(Date.now()), 1000);
@@ -245,9 +270,9 @@ function App() {
     type("");
     attach([]);
     setDanger(false);
-    setMulti(false);
+    setRouting("smart");
     choose("单模型");
-    aim("codex");
+    aim("");
     toggle("");
   }, [cid]);
   useEffect(() => {
@@ -262,6 +287,16 @@ function App() {
         Math.min(input.current.scrollHeight, 170) + "px";
     }
   }, [text]);
+  const agents: string[] = d?.settings.agentOrder || [];
+  const target = agents.includes(selected) ? selected : agents[0] || "";
+  const writable = (k: string) => !!d?.status[k]?.capabilities?.write;
+  const group = agents.filter((k) => !d.status[k]?.capabilities?.manual);
+  const lang: Lang = normalizeLang(d?.settings?.lang ?? localStorage.lang);
+  useEffect(() => {
+    localStorage.lang = lang;
+    document.documentElement.lang = lang;
+    document.title = t(lang, "appTitle");
+  }, [lang]);
   const currentChat =
     d?.chats.find(
       (x: any) =>
@@ -277,7 +312,7 @@ function App() {
   const approving = useRef(new Set<string>());
   function review(row: { task: { id: string } }, commit = false) {
     setReviewId(row.task.id);
-    show(commit ? "提交到本地 Git" : "写回项目");
+    show(commit ? "commit" : "writeback");
   }
   const seenTasks = useRef<Set<string> | null>(null);
   useEffect(() => {
@@ -302,7 +337,8 @@ function App() {
   }, [currentChat?.id, project?.defaultWrite]);
   useEffect(() => {
     setDanger(false);
-  }, [target, mode]);
+    if (mode === "单模型" && !writable(target)) allow(false);
+  }, [target, mode, currentChat?.id, project?.defaultWrite]);
   useEffect(() => {
     if (d?.approvals?.length)
       layoutSet((v) =>
@@ -312,24 +348,24 @@ function App() {
   useEffect(() => {
     const pending = d?.approvals || [];
     if (!pending.length) {
-      if (dialog === "待审批窗口" && previousPending.current) show("");
+      if (dialog === "approvals" && previousPending.current) show("");
       previousPending.current = false;
       return;
     }
     previousPending.current = true;
-    if (dialog && dialog !== "待审批窗口") return;
+    if (dialog && dialog !== "approvals") return;
     const unseen = pending.filter(
       (a: any) => !sessionStorage.getItem("seen:" + a.tid),
     );
     if (unseen.length) {
       for (const a of unseen) sessionStorage.setItem("seen:" + a.tid, "1");
-      show("待审批窗口");
+      show("approvals");
     }
   }, [d?.approvals, dialog]);
   if (!d)
     return (
       <div className="loading">
-        {online ? "正在连接 Relay…" : "无法连接 Relay，请启动服务"}
+        {online ? t(lang, "connecting") : t(lang, "cannotConnect")}
       </div>
     );
   const projects = d.projects.filter((p: any) => !p.archived);
@@ -338,25 +374,31 @@ function App() {
   );
   const c = valid.find((x: any) => x.id === cid) || valid[0],
     p = projects.find((x: any) => x.id === c?.pid) || projects[0],
-    t = c?.tasks[taskIndex],
+    tActiveTask = c?.tasks[taskIndex],
     activeTasks =
       c?.tasks.filter((v: any) => c.activeIds?.includes(v.id)) || [],
     busy = !!activeTasks.length;
   const historicalBlock =
-    t?.end &&
-    t.error?.includes("未提交变更") &&
+    tActiveTask?.end &&
+    /未提交变更|uncommitted (?:item|change)/i.test(tActiveTask.error || "") &&
     workspace.state &&
     !workspace.state.error &&
     !workspace.state.files.length;
-  const agents: string[] = d.settings.agentOrder || Object.keys(labels);
+  const canUpgrade = (task: any) =>
+    !task.full &&
+    task.steps.some((s: any) => s.write && !s.end) &&
+    task.steps.every(
+      (s: any) => !s.write || d.status[s.agent]?.capabilities?.full,
+    );
+  const manage = () => show("connections");
   function moveAgent(index: number, delta: number) {
     const order = [...agents];
     order.splice(index + delta, 0, order.splice(index, 1)[0]);
     run("agentOrder", { order });
   }
   function toggleFull() {
-    if (!danger && mode === "单模型" && target === "local") {
-      warn("本地模型没有文件工具，请选择开发智能体");
+    if (!danger && mode === "单模型" && !d.status[target]?.capabilities?.full) {
+      warn(t(lang, "channelNoFull"));
       return;
     }
     allow(!danger || mode === "交叉复核" || !!p?.defaultWrite);
@@ -369,7 +411,11 @@ function App() {
       toggle("");
       return b;
     } catch (e: any) {
-      if (/未提交|工作区|暂存区|文件已变化/.test(e.message)) {
+      if (
+        /未提交|工作区|暂存区|文件已变化|uncommitted|working tree|staging area|file.*changed/i.test(
+          e.message,
+        )
+      ) {
         workspace.refresh();
         if (!dialog) {
           focusChanges((n) => n + 1);
@@ -384,17 +430,23 @@ function App() {
       warn(e.message);
     }
   }
+  async function switchLang(next: Lang) {
+    if (next === lang) return;
+    localStorage.lang = next;
+    edit((v: any) => ({ ...v, lang: next }));
+    await run("lang", { lang: next });
+  }
   const settings = () => {
     edit(structuredClone(d.settings));
-    show("工作台设置");
+    show("settings");
   };
   const mem = () => {
     edit({ ...p });
-    show("共享记忆");
+    show("memory");
   };
   const create = () => {
     edit({ name: "", dir: "" });
-    show("新建项目");
+    show("newProject");
   };
   const open = (pid: string) => {
     let x = valid.find((x: any) => x.pid === pid);
@@ -407,12 +459,13 @@ function App() {
     if (!retry && text.trim() === "/compact" && !files.length) {
       if (await run("compact")) {
         type("");
-        show("对话上下文");
+        show("context");
       }
       return;
     }
+    if (!target) return manage();
     const message = {
-      parallel: mode === "自动调度" && multi,
+      parallel: routing === "smart" ? undefined : routing === "parallel",
       text: retry || text,
       files: retry ? [] : files,
       mode,
@@ -456,7 +509,7 @@ function App() {
   function menuBtn(k: string) {
     return (
       <button
-        title="更多"
+        title={t(lang, "moreTitle")}
         className="more"
         onClick={() => toggle(menu === k ? "" : k)}
       >
@@ -466,36 +519,51 @@ function App() {
   }
   function modelSelect(k: string, x: any, change: (m: string) => void) {
     const info = d.status[k];
+    if (info.capabilities?.manual)
+      return (
+        <small>
+          {t(lang, "apiSingleModelBadge", { model: info.models[0] })}
+        </small>
+      );
     if (k === "deepseek")
       return (
         <small>
-          {info.ok ? "deepseek-flash · 账号通道" : "Harness CLI 不可用"}
+          {info.ok
+            ? lang === "zh-CN"
+              ? "deepseek-flash · 账号通道"
+              : "deepseek-flash · Account Channel"
+            : statusVersionLabel(lang, info.version || "Harness CLI 不可用")}
         </small>
       );
     return k === "codex" && !info.models.length ? (
       <input
-        aria-label="Codex 模型 ID"
+        aria-label={t(lang, "codexModelIdAria")}
         value={x.models[k] || ""}
         placeholder={
-          d.detecting ? "正在读取官方模型…" : "CLI 默认 · 可填官方模型 ID"
+          d.detecting
+            ? t(lang, "loadingOfficialModels")
+            : t(lang, "codexModelPlaceholder")
         }
         onChange={(e) => change(e.target.value)}
       />
     ) : (
       <select
-        aria-label={labels[k] + " 模型"}
+        aria-label={t(lang, "agentModelAria", { name: agentLabel(lang, k) })}
         value={x.models[k] || ""}
         onChange={(e) => change(e.target.value)}
       >
         <option value="">
           {k === "local"
-            ? d.status.local.models[0] || "服务不可用"
+            ? d.status.local.models[0] || t(lang, "serviceUnavailable")
             : info.defaultModel
-              ? "默认 · " + info.modelNames[info.defaultModel]
-              : "CLI 默认"}
+              ? t(lang, "defaultPrefix") + info.modelNames[info.defaultModel]
+              : t(lang, "cliDefault")}
         </option>
         {x.models[k] && !info.models.includes(x.models[k]) && (
-          <option value={x.models[k]}>{x.models[k]}（未列出）</option>
+          <option value={x.models[k]}>
+            {x.models[k]}
+            {t(lang, "unlistedSuffix")}
+          </option>
         )}
         {info.models.map((v: string) => (
           <option key={v} value={v}>
@@ -508,100 +576,108 @@ function App() {
   const codexInfo = d.status.codex;
   const limits = (
     <>
-      <section className="quota">
-        <div className="line">
-          <b>Codex {codexInfo.plan?.toUpperCase()} · 官方额度快照</b>
-          <button
-            className="end"
-            disabled={d.detecting}
-            onClick={() => run("detect")}
-          >
-            <RefreshCw />
-            {d.detecting ? "检测中" : "刷新全部"}
-          </button>
-        </div>
-        {codexInfo.windows?.length ? (
-          codexInfo.windows.map((w: any, i: number) => {
-            const period =
-              w.minutes === 10080
-                ? "每周"
-                : w.minutes === null
-                  ? "窗口 " + (i + 1)
-                  : w.minutes % 60 === 0
-                    ? w.minutes / 60 + " 小时"
-                    : w.minutes + " 分钟";
-            return (
-              <div key={i} className="quotaRow">
-                <span>
-                  {period} · 剩余 {w.remaining}%
-                </span>
-                <small>
-                  {w.resetsAt
-                    ? "重置 " +
-                      new Date(w.resetsAt).toLocaleString("zh-CN", {
-                        month: "numeric",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })
-                    : "重置时间暂不可获取"}
-                </small>
-              </div>
-            );
-          })
-        ) : (
-          <small>{d.detecting ? "正在读取额度…" : "暂不可获取"}</small>
-        )}
-        {codexInfo.quotaAt && (
-          <small>
-            更新于 {time(codexInfo.quotaAt)} · 实际消耗随模型与任务而变
-          </small>
-        )}
-      </section>
-      <section className="quota">
-        <b>Antigravity · 官方额度</b>
-        {d.status.agy.quota ? (
-          d.status.agy.quota
-            .trim()
-            .split(/\r?\n/)
-            .map((line: string, i: number) => {
-              const [family, window, remaining, reset] = line.split("\t");
-              if (!remaining) return <pre key={i}>{line}</pre>;
+      {codexInfo && (
+        <section className="quota">
+          <div className="line">
+            <b>
+              {t(lang, "codexQuotaTitle", {
+                plan: codexInfo.plan?.toUpperCase() || "",
+              }).replace("  ·", " ·")}
+            </b>
+            <button
+              className="end"
+              disabled={d.detecting}
+              onClick={() => run("detect")}
+            >
+              <RefreshCw />
+              {d.detecting ? t(lang, "checking") : t(lang, "refreshAll")}
+            </button>
+          </div>
+          {codexInfo.windows?.length ? (
+            codexInfo.windows.map((w: any, i: number) => {
               const period =
-                window === "Weekly Limit Remaining"
-                  ? "每周"
-                  : window === "Five Hour Limit Remaining"
-                    ? "5 小时"
-                    : window;
-              const group =
-                family === "Gemini Models"
-                  ? "Gemini"
-                  : family === "Claude and GPT models"
-                    ? "Claude 与 GPT"
-                    : family;
+                w.minutes === 10080
+                  ? t(lang, "weekly")
+                  : w.minutes === null
+                    ? t(lang, "windowFallback", { n: i + 1 })
+                    : w.minutes % 60 === 0
+                      ? t(lang, "hoursUnit", { n: w.minutes / 60 })
+                      : t(lang, "minutesUnit", { n: w.minutes });
               return (
-                <div className="quotaRow" key={i}>
+                <div key={i} className="quotaRow">
                   <span>
-                    {group} · {period}剩余 {remaining}
+                    {t(lang, "periodLeft", { period, pct: w.remaining })}
                   </span>
                   <small>
-                    {reset && Number.isFinite(Date.parse(reset))
-                      ? "重置 " +
-                        new Date(reset).toLocaleString("zh-CN", {
-                          month: "numeric",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })
-                      : "重置时间暂不可获取"}
+                    {w.resetsAt
+                      ? t(lang, "resetsPrefix") +
+                        formatShortDateTime(lang, w.resetsAt)
+                      : t(lang, "resetUnavailable")}
                   </small>
                 </div>
               );
             })
-        ) : (
-          <p>{d.detecting ? "正在读取额度…" : "暂不可获取"}</p>
-        )}
-      </section>
+          ) : (
+            <small>
+              {d.detecting ? t(lang, "readingQuota") : t(lang, "unavailable")}
+            </small>
+          )}
+          {codexInfo.quotaAt && (
+            <small>
+              {t(lang, "updatedQuotaAt", {
+                time: formatTime(lang, codexInfo.quotaAt),
+              })}
+            </small>
+          )}
+        </section>
+      )}
+      {d.status.agy && (
+        <section className="quota">
+          <b>{t(lang, "agyQuotaTitle")}</b>
+          {d.status.agy.quota ? (
+            d.status.agy.quota
+              .trim()
+              .split(/\r?\n/)
+              .map((line: string, i: number) => {
+                const [family, window, remaining, reset] = line.split("\t");
+                if (!remaining) return <pre key={i}>{line}</pre>;
+                const period =
+                  window === "Weekly Limit Remaining"
+                    ? t(lang, "weekly")
+                    : window === "Five Hour Limit Remaining"
+                      ? t(lang, "fiveHours")
+                      : window;
+                const groupLabel =
+                  family === "Gemini Models"
+                    ? "Gemini"
+                    : family === "Claude and GPT models"
+                      ? t(lang, "claudeAndGpt")
+                      : family;
+                return (
+                  <div className="quotaRow" key={i}>
+                    <span>
+                      {t(lang, "agyQuotaLine", {
+                        group: groupLabel,
+                        period,
+                        pct: remaining,
+                      })}
+                    </span>
+                    <small>
+                      {reset && Number.isFinite(Date.parse(reset))
+                        ? t(lang, "resetsPrefix") +
+                          formatShortDateTime(lang, reset)
+                        : t(lang, "resetUnavailable")}
+                    </small>
+                  </div>
+                );
+              })
+          ) : (
+            <p>
+              {d.detecting ? t(lang, "readingQuota") : t(lang, "unavailable")}
+            </p>
+          )}
+        </section>
+      )}
     </>
   );
   const pending = d.approvals || [];
@@ -612,7 +688,7 @@ function App() {
       const response = await run(op, args);
       if (
         response &&
-        dialog === "待审批窗口" &&
+        dialog === "approvals" &&
         pending.every((a: any) => ids.includes(a.id))
       )
         show("");
@@ -624,7 +700,7 @@ function App() {
     return (
       <button
         className="taskFull"
-        title="仅此任务的开发步骤。立即批准待处理及后续请求，可能改动副本外文件。现有进程仍保留 CLI 沙箱。"
+        title={t(lang, "fullForTaskTooltip")}
         onClick={() =>
           decide("enableFull", { cid: chatId, tid: taskId }, [
             "full:" + taskId,
@@ -635,7 +711,7 @@ function App() {
         }
       >
         <TriangleAlert />
-        本任务全权限
+        {t(lang, "fullForTask")}
       </button>
     );
   }
@@ -656,71 +732,82 @@ function App() {
             className="primary"
             onClick={() => batch("once")}
           >
-            一键允许当前 {pending.length} 项
+            {t(lang, "allowAllCount", { count: pending.length })}
           </button>
           <button
             disabled={!pending.length}
             className="bad"
             onClick={() => batch("deny")}
           >
-            全部拒绝
+            {t(lang, "denyAll")}
           </button>
         </div>
       )}
-      {!pending.length && <small>当前无待审批工具操作</small>}
+      {!pending.length && <small>{t(lang, "noPendingApprovals")}</small>}
       {workspace.ready.map((row) => (
         <button className="file" key={row.task.id} onClick={() => review(row)}>
           <GitBranch />
           <span>{row.task.title}</span>
-          <small className="end">写回 {row.task.files.length} 个文件</small>
+          <small className="end">
+            {t(lang, "writebackFilesBtn", {
+              files: formatFilesCount(lang, row.task.files.length),
+            })}
+          </small>
         </button>
       ))}
 
       {pending.map((a: any) => {
         const reply = (choice: string) =>
           decide("approval", { id: a.id, tid: a.tid, choice }, [a.id]);
+        const isTurnPerm =
+          a.type === "permissions" ||
+          a.kind === "本轮扩展权限" ||
+          a.kind === "Turn permissions";
         return (
           <section className="approvalCard" key={a.id}>
             <div className="line">
               <TriangleAlert />
-              <b>等待审批 · {labels[a.agent]}</b>
+              <b>
+                {t(lang, "awaitingApprovalAgent", {
+                  name: agentLabel(lang, a.agent, d.names),
+                })}
+              </b>
               <small className="end">
-                {a.project} · {a.write ? "副本开发" : "只读任务"}
+                {projectNameLabel(lang, a.project)} ·{" "}
+                {a.write ? t(lang, "modeCopyDev") : t(lang, "modeReadOnlyTask")}
               </small>
             </div>
-            <strong>{a.kind}</strong>
+            <strong>{approvalKindLabel(lang, a.kind, a.type)}</strong>
             {a.reason && <div>{a.reason}</div>}
             <pre>{a.detail}</pre>
-            <small>工作目录 · {a.cwd}</small>
+            <small>{t(lang, "workingDirPrefix", { cwd: a.cwd })}</small>
             <small>
               {a.edit
-                ? "可一次允许此执行者在本任务副本内的常规编辑。"
-                : "请核对命令、路径和网络目标。扩展权限仅限本轮。"}
+                ? t(lang, "approvalEditHint")
+                : t(lang, "approvalGeneralHint")}
             </small>
             <div className="line">
               <button className="primary" onClick={() => reply("once")}>
                 <Check />
-                {a.kind === "本轮扩展权限" ? "一键允许本轮" : "一键允许本次"}
+                {isTurnPerm ? t(lang, "allowTurn") : t(lang, "allowOnce")}
               </button>
               <button className="bad" onClick={() => reply("deny")}>
-                拒绝
+                {t(lang, "deny")}
               </button>
               {!a.sensitive && (
                 <button onClick={() => reply("task")}>
-                  本任务允许相同操作
+                  {t(lang, "allowSameForTask")}
                 </button>
               )}
               {a.edit && (
                 <button className="primary" onClick={() => reply("edits")}>
-                  本任务允许副本编辑
+                  {t(lang, "allowCopyEditsForTask")}
                 </button>
               )}
               {a.canUpgrade && fullButton(a.tid, a.cid)}
             </div>
             {a.canUpgrade && (
-              <small className="bad">
-                全权限将放行本任务开发步骤的当前和后续请求，可能修改副本外文件。
-              </small>
+              <small className="bad">{t(lang, "fullWarningText")}</small>
             )}
           </section>
         );
@@ -742,7 +829,7 @@ function App() {
             Relay
             <button
               className="end"
-              title="折叠侧栏"
+              title={t(lang, "collapseSidebar")}
               onClick={() => update({ l: true })}
             >
               <PanelLeft />
@@ -753,28 +840,28 @@ function App() {
             onClick={() => (p ? run("chat", { pid: p.id }) : create())}
           >
             <SquarePen />
-            新建对话
+            {t(lang, "newChatBtn")}
             <Plus className="end" />
           </button>
           <label className="search">
             <Search />
             <input
-              placeholder="搜索历史记录"
+              placeholder={t(lang, "searchHistoryPlaceholder")}
               value={search}
               onChange={(e) => find(e.target.value)}
             />
           </label>
           <div className="nav">
             <div className="cap">
-              项目
+              {t(lang, "projectsCap")}
               <button
-                title="查看归档"
+                title={t(lang, "viewArchived")}
                 className="end"
                 onClick={() => archives(!arch)}
               >
                 <Archive />
               </button>
-              <button title="新建项目" onClick={create}>
+              <button title={t(lang, "newProjectTitle")} onClick={create}>
                 <Plus />
               </button>
             </div>
@@ -790,8 +877,8 @@ function App() {
                     >
                       {v.id === p?.id ? <FolderOpen /> : <Folder />}
                       <span>
-                        {v.name}
-                        {v.archived ? " · 已归档" : ""}
+                        {projectNameLabel(lang, v.name)}
+                        {v.archived ? t(lang, "archivedSuffix") : ""}
                       </span>
                     </button>
                     {menuBtn(v.id)}
@@ -800,29 +887,35 @@ function App() {
                     <div className="popup">
                       <button
                         onClick={() => {
-                          let name = prompt("项目名称", v.name);
+                          let name = prompt(
+                            t(lang, "renamePrompt"),
+                            projectNameLabel(lang, v.name),
+                          );
                           if (name) run("rename", { pid: v.id, name });
                         }}
                       >
                         <Pen />
-                        重命名
+                        {t(lang, "rename")}
                       </button>
                       <button onClick={() => run("archive", { pid: v.id })}>
                         <Archive />
-                        {v.archived ? "恢复" : "归档"}
+                        {v.archived ? t(lang, "restore") : t(lang, "archive")}
                       </button>
                     </div>
                   )}
                 </div>
               ))}
-            <div className="cap">历史对话</div>
+            <div className="cap">{t(lang, "historyCap")}</div>
             {valid
               .filter((x: any) =>
                 search
                   ? JSON.stringify(x.messages)
                       .toLowerCase()
                       .includes(search.toLowerCase()) ||
-                    x.title.includes(search)
+                    chatTitleLabel(lang, x.title)
+                      .toLowerCase()
+                      .includes(search.toLowerCase()) ||
+                    x.title.toLowerCase().includes(search.toLowerCase())
                   : x.pid === p?.id,
               )
               .sort((a: any, b: any) => Number(!!b.pin) - Number(!!a.pin))
@@ -830,24 +923,21 @@ function App() {
                 <div key={x.id} className="rel">
                   <div className={"row " + (c === x ? "active" : "")}>
                     <button
-                      title={x.title}
+                      title={chatTitleLabel(lang, x.title)}
                       onClick={() => {
                         select(x.id);
                         if (narrow) update({ l: true });
                       }}
                     >
                       {x.pin ? <Pin /> : <MessageSquare />}
-                      <span>{x.title}</span>
+                      <span>{chatTitleLabel(lang, x.title)}</span>
                       {!!x.context?.used && (
                         <small
                           className="ctxBadge"
-                          title={
-                            "估算上下文 " +
-                            x.context.used +
-                            " tokens · " +
-                            x.context.threshold +
-                            " 自动压缩"
-                          }
+                          title={t(lang, "ctxBadgeTitle", {
+                            used: x.context.used,
+                            threshold: x.context.threshold,
+                          })}
                         >
                           ≈{formatTokens(x.context.used)}
                         </small>
@@ -859,16 +949,16 @@ function App() {
                     <div className="popup">
                       <button onClick={() => run("pin", { cid: x.id })}>
                         <Pin />
-                        {x.pin ? "取消置顶" : "置顶"}
+                        {x.pin ? t(lang, "unpin") : t(lang, "pin")}
                       </button>
                       <button
                         onClick={() =>
-                          confirm("确认删除此对话和界面中的任务记录？") &&
+                          confirm(t(lang, "deleteChatConfirm")) &&
                           run("delete", { cid: x.id, confirm: true })
                         }
                       >
                         <Trash2 />
-                        删除对话
+                        {t(lang, "deleteChat")}
                       </button>
                     </div>
                   )}
@@ -877,9 +967,13 @@ function App() {
           </div>
           <section className="agents">
             <div className="cap">
-              智能体
+              {t(lang, "agentsCap")}
+              <button title={t(lang, "manageAgentsTitle")} onClick={manage}>
+                <Plus />
+                {t(lang, "addManageBtn")}
+              </button>
               <button
-                title="重新检测"
+                title={t(lang, "redetect")}
                 className="end"
                 onClick={() => run("detect")}
               >
@@ -890,35 +984,43 @@ function App() {
               <div className="agentPriority" key={k}>
                 <small>{i + 1}</small>
                 <button
-                  title={d.status[k].version}
+                  title={statusVersionLabel(lang, d.status[k].version)}
                   onClick={() => {
                     aim(k);
                     choose("单模型");
-                    if (k === "local") allow(false);
+                    if (!writable(k)) allow(false);
                     if (narrow) update({ l: true });
                     input.current?.focus();
                   }}
                 >
-                  <Avatar a={k} size={24} />
-                  <span>{labels[k]}</span>
+                  <Avatar a={k} size={24} lang={lang} />
+                  <span>{agentLabel(lang, k, d.names)}</span>
                   <small className="end">
                     <i className={d.status[k].ok ? "green" : ""} />
                     {d.busyAgents?.includes(k)
-                      ? "运行中"
+                      ? t(lang, "statusRunning")
                       : d.status[k].ok
-                        ? "在线"
-                        : "离线"}
+                        ? d.status[k].capabilities?.manual
+                          ? t(lang, "statusConfigured")
+                          : d.catalog?.[k]?.args
+                            ? t(lang, "statusDetected")
+                            : t(lang, "statusOnline")
+                        : t(lang, "statusOffline")}
                   </small>
                 </button>
                 <button
-                  title={"上移" + labels[k]}
+                  title={t(lang, "moveUpAgent", {
+                    name: agentLabel(lang, k, d.names),
+                  })}
                   disabled={!i}
                   onClick={() => moveAgent(i, -1)}
                 >
                   <ChevronUp />
                 </button>
                 <button
-                  title={"下移" + labels[k]}
+                  title={t(lang, "moveDownAgent", {
+                    name: agentLabel(lang, k, d.names),
+                  })}
                   disabled={i === agents.length - 1}
                   onClick={() => moveAgent(i, 1)}
                 >
@@ -926,30 +1028,37 @@ function App() {
                 </button>
               </div>
             ))}
-            <a
-              href="https://gemini.google.com/app"
-              className="geminiLink"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="在浏览器中打开，不发送 Relay 消息"
-            >
-              <span>✦</span>Gemini 网页版
-              <ExternalLink className="end" />
-            </a>
+            {(d.connections || [])
+              .filter((e: any) => e.kind === "web")
+              .map((e: any) => (
+                <a
+                  href={e.url}
+                  key={e.id}
+                  className="webLink"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={t(lang, "openWebOnlyTitle", { url: e.url })}
+                >
+                  <span>✦</span>
+                  {e.name}
+                  <ExternalLink className="end" />
+                </a>
+              ))}
           </section>
           <footer>
             <button onClick={settings}>
-              <Avatar a="user" />
-              用户
+              <Avatar a="user" lang={lang} />
+              {t(lang, "userLabel")}
             </button>
             <button
-              title="主题"
+              data-relay-theme="true"
+              title={t(lang, "themeTitle")}
               className="end"
               onClick={() => update({ dark: !layout.dark })}
             >
               {layout.dark ? <Sun /> : <Moon />}
             </button>
-            <button title="设置" onClick={settings}>
+            <button title={t(lang, "settingsTitle")} onClick={settings}>
               <Settings />
             </button>
           </footer>
@@ -959,33 +1068,41 @@ function App() {
       <main>
         <header>
           {layout.l && (
-            <button title="展开侧栏" onClick={() => update({ l: false })}>
+            <button
+              title={t(lang, "expandSidebar")}
+              onClick={() => update({ l: false })}
+            >
               <PanelLeft />
             </button>
           )}
           <span className="crumb" title={p?.dir}>
             <Folder />
-            {p?.name || "项目"}
+            {projectNameLabel(lang, p?.name)}
             <ChevronRight />
           </span>
-          <strong>{c?.title || "新对话"}</strong>
+          <strong>{chatTitleLabel(lang, c?.title)}</strong>
           {!!pending.length && (
-            <button className="pendingTag" onClick={() => show("待审批窗口")}>
+            <button className="pendingTag" onClick={() => show("approvals")}>
               <ShieldCheck />
-              待审批 {pending.length}
+              {t(lang, "pendingApprovalsTag", { count: pending.length })}
             </button>
           )}
-          <button title="共享记忆" className="end" disabled={!p} onClick={mem}>
+          <button
+            title={t(lang, "sharedMemoryTitle")}
+            className="end"
+            disabled={!p}
+            onClick={mem}
+          >
             <Brain />
           </button>
           <button
-            title="显示或隐藏工作区"
+            title={t(lang, "toggleWorkspaceTitle")}
             onClick={() => update({ r: !layout.r })}
           >
             <PanelRight />
           </button>
         </header>
-        {!online && <div className="alert">本地连接已断开，正在重连…</div>}
+        {!online && <div className="alert">{t(lang, "reconnecting")}</div>}
         <div
           className="scroll"
           ref={scroll}
@@ -997,8 +1114,18 @@ function App() {
           {!c?.messages.length ? (
             <div className="welcome">
               <img src="/relay.svg" />
-              <h1>今天，一起完成什么？</h1>
-              <p>选择智能体，或用 @ 邀请它们一起协作</p>
+              <h1>{t(lang, "welcomeTitle")}</h1>
+              {agents.length ? (
+                <p>{t(lang, "welcomeSub")}</p>
+              ) : (
+                <>
+                  <p>{t(lang, "welcomeEmptySub")}</p>
+                  <button className="primary" onClick={manage}>
+                    <Plus />
+                    {t(lang, "addAgentBtn")}
+                  </button>
+                </>
+              )}
               <div className="choices">
                 {agents.map((k) => (
                   <button
@@ -1007,21 +1134,13 @@ function App() {
                     onClick={() => {
                       aim(k);
                       choose("单模型");
-                      if (k === "local") allow(false);
+                      if (!writable(k)) allow(false);
                       input.current?.focus();
                     }}
                   >
-                    <Avatar a={k} size={35} />
-                    <b>{k === "deepseek" ? "DeepSeek" : labels[k]}</b>
-                    <small>
-                      {k === "codex"
-                        ? "编程与审查"
-                        : k === "agy"
-                          ? "开发与协作"
-                          : k === "deepseek"
-                            ? "Harness"
-                            : "本机推理"}
-                    </small>
+                    <Avatar a={k} size={35} lang={lang} />
+                    <b>{agentShortLabel(lang, k, d.names)}</b>
+                    <small>{agentSubtitle(lang, k, d.status[k])}</small>
                   </button>
                 ))}
               </div>
@@ -1030,42 +1149,41 @@ function App() {
                   className="primary"
                   onClick={() => (p ? run("chat", { pid: p.id }) : create())}
                 >
-                  开始新对话
+                  {t(lang, "startNewChat")}
                 </button>
               )}
             </div>
           ) : (
             c.messages.map((m: any, i: number) => (
               <article key={i}>
-                <Avatar
-                  a={agents.find((k) => labels[k] === m.author) || "user"}
-                  size={34}
-                />
+                <Avatar a={authorAgentKey(m.author)} size={34} lang={lang} />
                 <div className="body">
                   <div className="meta">
-                    <b>{m.author}</b>
-                    {m.stage && <small>{m.stage}</small>}
-                    <time>{time(m.time)}</time>
+                    <b>{authorLabel(lang, m.author)}</b>
+                    {m.stage && (
+                      <small>
+                        {m.kind
+                          ? routeLabel(lang, m.kind, m.write)
+                          : stepLabel(lang, m.stage)}
+                      </small>
+                    )}
+                    <time>{formatTime(lang, m.time)}</time>
                     <button
                       className="end"
-                      title="复制消息"
+                      title={t(lang, "copyMessageTitle")}
                       onClick={() => {
                         navigator.clipboard.writeText(m.text);
-                        warn("已复制");
+                        warn(t(lang, "copied"));
                       }}
                     >
                       <Copy />
                     </button>
-                    {m.author === "用户" && (
+                    {isUserAuthor(m.author) && (
                       <button
-                        title="按当前模式重新发送（不含附件）"
+                        title={t(lang, "resendMessageTitle")}
                         disabled={busy}
                         onClick={() => {
-                          if (
-                            confirm(
-                              "按当前模式重新发送这条消息？附件需重新添加。",
-                            )
-                          )
+                          if (confirm(t(lang, "resendMessageConfirm")))
                             send(m.text);
                         }}
                       >
@@ -1075,14 +1193,14 @@ function App() {
                   </div>
                   <div
                     className={
-                      "markdown " + (m.author === "用户" ? "bubble" : "")
+                      "markdown " + (isUserAuthor(m.author) ? "bubble" : "")
                     }
                   >
                     <Markdown
                       remarkPlugins={[remarkGfm]}
                       rehypePlugins={[highlight]}
                       components={{
-                        pre: Code,
+                        pre: (props) => <Code {...props} lang={lang} />,
                         img: () => null,
                         a: ({ href, children }) => (
                           <a href={href} target="_blank" rel="noreferrer">
@@ -1094,8 +1212,8 @@ function App() {
                       {m.text ||
                         m.error ||
                         (busy && c.activeIds.includes(m.task)
-                          ? "正在等待回复…"
-                          : "未收到正文")}
+                          ? t(lang, "waitingReply")
+                          : t(lang, "noReplyBody"))}
                     </Markdown>
                   </div>
                   {m.error && m.text && <div className="alert">{m.error}</div>}
@@ -1104,7 +1222,7 @@ function App() {
                   ))}
                   {m.stage && (
                     <details>
-                      <summary>执行日志</summary>
+                      <summary>{t(lang, "execLog")}</summary>
                       <pre>
                         {c.tasks.find((x: any) => x.id === m.task)?.log}
                       </pre>
@@ -1114,12 +1232,12 @@ function App() {
               </article>
             ))
           )}
-          {t?.report && (
+          {tActiveTask?.report && (
             <article>
               <img width={34} height={34} src="/relay.svg" />
               <div className="body markdown">
-                <b>Relay · 本地汇总</b>
-                <Markdown>{t.report}</Markdown>
+                <b>{t(lang, "relayLocalSummary")}</b>
+                <Markdown>{tActiveTask.report}</Markdown>
               </div>
             </article>
           )}
@@ -1128,7 +1246,7 @@ function App() {
           {!latest && (
             <button className="latest" onClick={() => jump(true)}>
               <ArrowDown />
-              最新消息
+              {t(lang, "latestMessages")}
             </button>
           )}
           {!!workspace.state?.files.length && write && (
@@ -1144,7 +1262,9 @@ function App() {
                   });
                 }}
               >
-                原项目有 {workspace.state.files.length} 项未提交 · 查看
+                {t(lang, "repoUncommitted", {
+                  count: workspace.state.files.length,
+                })}
               </button>
               <button
                 onClick={() => {
@@ -1153,31 +1273,33 @@ function App() {
                   if (mode === "交叉复核") choose("单模型");
                 }}
               >
-                切换只读
+                {t(lang, "switchReadOnly")}
               </button>
             </div>
           )}
           {(danger || d.activeFull) && (
             <div className="dangerBar">
               <TriangleAlert />
-              {danger
-                ? "下次发送使用全权限 · 开发执行者可联网并修改副本外文件"
-                : "全权限任务运行中 · 可能修改副本外的文件"}
-              {danger && <button onClick={toggleFull}>关闭</button>}
+              {danger ? t(lang, "dangerNextFull") : t(lang, "dangerActiveFull")}
+              {danger && (
+                <button onClick={toggleFull}>{t(lang, "turnOff")}</button>
+              )}
             </div>
           )}
           {activeTasks.map((v: any) => (
             <div className="controls" key={v.id}>
               <LoaderCircle className="spin" />
               <span title={v.title}>{v.title}</span>
-              {v.parallel ? "并行 · " : ""}
+              {v.parallel ? t(lang, "parallelPrefix") : ""}
               {v.steps
                 .filter(
                   (s: any) => s.state === "执行中" || s.state === "等待审批",
                 )
-                .map((s: any) => labels[s.agent])
-                .join("、")}{" "}
-              · {v.state}
+                .map(
+                  (s: any) => agentLabel(lang, s.agent, d.names) || s.agentName,
+                )
+                .join(lang === "zh-CN" ? "、" : ", ")}{" "}
+              · {stateLabel(lang, v.state)}
               {v.state === "已暂停" || v.state === "暂停中" ? (
                 <>
                   <button
@@ -1185,13 +1307,15 @@ function App() {
                     onClick={() => run("resume", { tid: v.id })}
                   >
                     <Play />
-                    开始
+                    {t(lang, "startBtn")}
                   </button>
-                  {!v.full && (
+                  {!v.full && !d.status[target]?.capabilities?.manual && (
                     <button
                       onClick={() => run("resume", { tid: v.id, target })}
                     >
-                      下一步交给 {labels[target]}
+                      {t(lang, "handoffNextTo", {
+                        name: agentLabel(lang, target, d.names),
+                      })}
                     </button>
                   )}
                 </>
@@ -1200,58 +1324,57 @@ function App() {
                 v.steps.some((s: any) => s.state === "待执行") && (
                   <button onClick={() => run("pause", { tid: v.id })}>
                     <Pause />
-                    阶段后暂停
+                    {t(lang, "pauseAfterStage")}
                   </button>
                 )
               )}
-              {!v.full &&
-                v.steps.some((s: any) => s.write && !s.end) &&
-                fullButton(v.id, c.id)}
-              {v.full && <b className="bad">⚠ 已放行</b>}
+              {canUpgrade(v) && fullButton(v.id, c.id)}
+              {v.full && <b className="bad">{t(lang, "fullAllowedBadge")}</b>}
               <button
-                title="停止生成"
+                title={t(lang, "stopGeneratingTitle")}
                 onClick={() => run("stop", { tid: v.id })}
               >
                 <Square />
-                停止
+                {t(lang, "stopBtn")}
               </button>
             </div>
           ))}
           {!!c?.queue?.length && (
             <section className="promptQueue">
               <div className="controls">
-                <b>待发布排队 · {c.queue.length}</b>
+                <b>{t(lang, "pendingQueueCount", { count: c.queue.length })}</b>
                 <button
                   className="end"
                   onClick={() =>
                     run(c.queuePaused ? "queueStart" : "queuePause")
                   }
                 >
-                  {c.queuePaused ? "开始" : "暂停队列"}
+                  {c.queuePaused ? t(lang, "startBtn") : t(lang, "pauseQueue")}
                 </button>
               </div>
               {c.queue.map((v: any, i: number) => (
                 <div className="controls" key={v.id}>
-                  {i + 1} · {v.mode} {v.full && <b className="bad">全权限</b>}
+                  {i + 1} · {modeShortLabel(lang, v.mode)}{" "}
+                  {v.full && <b className="bad">{t(lang, "fullAccessTag")}</b>}
                   <span title={v.text}>{v.text}</span>
                   {v.error && <b className="bad">{v.error}</b>}
                   <button
                     className="end"
-                    title="上移消息"
+                    title={t(lang, "moveUpMsgTitle")}
                     disabled={!i}
                     onClick={() => run("queueMove", { id: v.id, to: i - 1 })}
                   >
                     <ChevronUp />
                   </button>
                   <button
-                    title="下移消息"
+                    title={t(lang, "moveDownMsgTitle")}
                     disabled={i === c.queue.length - 1}
                     onClick={() => run("queueMove", { id: v.id, to: i + 1 })}
                   >
                     <ChevronDown />
                   </button>
                   <button
-                    title="取消排队"
+                    title={t(lang, "cancelQueueTitle")}
                     onClick={() => run("queueRemove", { id: v.id })}
                   >
                     <X />
@@ -1260,33 +1383,18 @@ function App() {
               ))}
             </section>
           )}
-          {mode === "交叉复核" && (
-            <small className="modeHint">
-              单一任务接力复核 · 所选模型规划和审查，另一位执行开发和测试。
-            </small>
-          )}
-          {mode === "自动调度" && (
-            <small className="modeHint">
-              按照模型能力向下分配任务 · 结合任务类型、顺位、忙闲和可用额度。
-            </small>
-          )}
-          {mode === "群聊" && (
-            <small className="modeHint">
-              不指定 @
-              将并行发送给所有可用成员，各自计费或消耗额度。仅主执行可编辑。
-            </small>
-          )}
-          {mode === "多模型" && (
-            <small className="modeHint">
-              按左侧顺位分配给空闲模型，全部忙碌时排队。
-            </small>
+          {modeHint(lang, mode) && (
+            <small className="modeHint">{modeHint(lang, mode)}</small>
           )}
           {historicalBlock ? (
             <small className="success">
-              上次任务因未提交变更停止。当前 Git 工作区干净，可重新发送。
+              {t(lang, "historicalBlockBanner")}
             </small>
           ) : (
-            t?.error && !t.report && <div className="alert">{t.error}</div>
+            tActiveTask?.error &&
+            !tActiveTask.report && (
+              <div className="alert">{tActiveTask.error}</div>
+            )
           )}
           <div className="composer">
             {files.map((f, i) => (
@@ -1300,7 +1408,10 @@ function App() {
             ))}
             {menu === "at" && (
               <div className="popup at">
-                {[...Object.values(labels), "全部"].map((v) => (
+                {[
+                  ...group.map((k) => agentLabel(lang, k, d.names)),
+                  t(lang, "mentionAll"),
+                ].map((v) => (
                   <button
                     key={v}
                     onClick={() => {
@@ -1318,7 +1429,7 @@ function App() {
             <textarea
               ref={input}
               rows={2}
-              placeholder="输入消息，使用 @ 指定智能体…"
+              placeholder={t(lang, "composerPlaceholder")}
               value={text}
               onChange={(e) => {
                 type(e.target.value);
@@ -1346,7 +1457,7 @@ function App() {
                   e.target.value = "";
                   for (const f of items) {
                     if (f.size > 3000000) {
-                      warn("单个附件不能超过 3 MB");
+                      warn(t(lang, "attachLimitError"));
                       continue;
                     }
                     let reader = new FileReader();
@@ -1364,13 +1475,13 @@ function App() {
                 }}
               />
               <button
-                title="添加附件 · 文本 24 KB 内，图片 3 MB 内仅 Codex"
+                title={t(lang, "attachTitle")}
                 onClick={() => upload.current?.click()}
               >
                 <Paperclip />
               </button>
               <button
-                title="提及智能体"
+                title={t(lang, "mentionTitle")}
                 className="more"
                 onClick={() => toggle("at")}
               >
@@ -1379,51 +1490,60 @@ function App() {
               <label>
                 <Users />
                 <select
-                  aria-label="工作模式"
+                  data-relay-mode="true"
+                  aria-label={t(lang, "workModeAria")}
                   value={mode}
                   onChange={(e) => {
                     choose(e.target.value);
-                    if (e.target.value === "单模型" && target === "local")
+                    if (e.target.value === "单模型" && !writable(target))
                       allow(false);
                     if (e.target.value === "交叉复核") {
                       allow(true);
-                      if (target === "local") aim("codex");
+                      if (!writable(target)) aim(agents.find(writable) || "");
                     }
                   }}
                 >
-                  {Object.entries(modes).map(([v, label]) => (
+                  {modeKeys.map((v) => (
                     <option key={v} value={v}>
-                      {label}
+                      {modeLabel(lang, v)}
                     </option>
                   ))}
                 </select>
               </label>
-              {mode === "自动调度" && (
-                <button
-                  aria-pressed={multi}
-                  className={multi ? "active" : ""}
-                  title="并行时向所有可用成员分发，只有主执行可开发，会分别消耗额度"
-                  onClick={() => setMulti(!multi)}
+              {(mode === "自动调度" || mode === "多模型") && (
+                <select
+                  data-routing
+                  value={routing}
+                  title={t(lang, "autoParallelTooltip")}
+                  aria-label={t(lang, "autoParallelTooltip")}
+                  onChange={(e) => setRouting(e.target.value)}
                 >
-                  {multi ? "并行分工" : "单路调度"}
-                </button>
+                  <option value="smart">{t(lang, "smartRoute")}</option>
+                  <option value="single">{t(lang, "singleRoute")}</option>
+                  <option value="parallel">{t(lang, "parallelSplit")}</option>
+                </select>
               )}
               <button
-                title="选择模型"
+                title={t(lang, "selectModelTitle")}
                 onClick={() => {
+                  if (!target) return manage();
                   edit(structuredClone(d.settings));
-                  show("选择模型");
+                  show("models");
                 }}
               >
-                <Avatar a={target} size={18} />
-                <span>{d.settings.models[target] || labels[target]}</span>
+                <Avatar a={target} size={18} lang={lang} />
+                <span>
+                  {d.settings.models[target] ||
+                    agentLabel(lang, target, d.names) ||
+                    t(lang, "addAgentBtn")}
+                </span>
                 <ChevronDown />
               </button>
               <button
-                title="上下文管理"
+                title={t(lang, "contextMgmtTitle")}
                 className="ctxButton"
                 disabled={!c}
-                onClick={() => show("对话上下文")}
+                onClick={() => show("context")}
               >
                 <Layers />
                 <span>
@@ -1432,9 +1552,13 @@ function App() {
                 </span>
               </button>
               <button
-                title={busy && mode === "单模型" ? "加入待发布队列" : "发送"}
+                title={
+                  busy && mode === "单模型"
+                    ? t(lang, "addToQueueTitle")
+                    : t(lang, "sendTitle")
+                }
                 className="send end"
-                disabled={!text.trim() || !c || !online}
+                disabled={!target || !text.trim() || !c || !online}
                 onClick={() => send()}
               >
                 <ArrowUp />
@@ -1442,13 +1566,16 @@ function App() {
             </div>
           </div>
           <div className="hint">
-            <button title="查看与切换文件权限" onClick={() => show("文件权限")}>
+            <button
+              title={t(lang, "permBtnTitle")}
+              onClick={() => show("permissions")}
+            >
               <ShieldCheck />
               {danger
-                ? "⚠ 全权限 · 仅本次"
+                ? t(lang, "permFullOnce")
                 : write
-                  ? "副本开发 · 确认后写回"
-                  : "只读模式"}
+                  ? t(lang, "permWrite")
+                  : t(lang, "permReadOnly")}
               <ChevronDown />
             </button>
             <button
@@ -1456,9 +1583,13 @@ function App() {
               aria-pressed={danger}
               onClick={toggleFull}
             >
-              {danger ? "恢复审批" : busy ? "下一条开启全权限" : "开启全权限"}
+              {danger
+                ? t(lang, "restoreApproval")
+                : busy
+                  ? t(lang, "nextFullAccess")
+                  : t(lang, "enableFullAccess")}
             </button>
-            <span>Enter 发送 · Shift + Enter 换行</span>
+            <span>{t(lang, "composerHint")}</span>
           </div>
         </div>
       </main>
@@ -1471,11 +1602,11 @@ function App() {
           />
           <header>
             <Layers />
-            工作区
+            {t(lang, "workspaceHeader")}
             <button
-              title="布局设置"
+              title={t(lang, "layoutTitle")}
               className="end"
-              onClick={() => show("布局设置")}
+              onClick={() => show("layout")}
             >
               <SlidersHorizontal />
             </button>
@@ -1507,7 +1638,7 @@ function App() {
                     <button
                       onClick={() =>
                         n === 3 && !pending.length
-                          ? show("待审批窗口")
+                          ? show("approvals")
                           : update({
                               fold: fold
                                 ? layout.fold.filter((i) => i !== n)
@@ -1517,43 +1648,52 @@ function App() {
                     >
                       {fold ? <ChevronRight /> : <ChevronDown />}
                       <Icon />
-                      {panels[n]}
+                      {panelTitle(lang, n)}
                     </button>
                     {n === 3 && (
                       <>
                         <small>
                           {pending.length}
                           {workspace.ready.length > 0
-                            ? " · 待写回 " + workspace.ready.length
+                            ? " · " +
+                              t(lang, "pendingBadge") +
+                              " " +
+                              workspace.ready.length
                             : ""}
                         </small>
                         <button
                           className="windowBtn"
-                          onClick={() => show("待审批窗口")}
+                          onClick={() => show("approvals")}
                         >
-                          窗口查看
+                          {t(lang, "viewModalBtn")}
                         </button>
                       </>
                     )}
                     {n === 1 && (
                       <small>
                         {workspace.state?.error
-                          ? "Git 检查失败"
+                          ? t(lang, "gitCheckFailed")
                           : workspace.state?.files.length
-                            ? workspace.state.files.length + " 项未提交"
+                            ? t(lang, "gitUncommittedCount", {
+                                count: workspace.state.files.length,
+                              })
                             : workspace.state
-                              ? "Git 干净"
-                              : "检查中"}
+                              ? t(lang, "gitClean")
+                              : t(lang, "gitChecking")}
                         {workspace.ready.length
-                          ? " · " + workspace.ready.length + " 批待写回"
+                          ? t(lang, "pendingBatches", {
+                              count: workspace.ready.length,
+                            })
                           : workspace.state?.stale?.length
-                            ? " · " + workspace.state.stale.length + " 批旧副本"
+                            ? t(lang, "staleBatches", {
+                                count: workspace.state.stale.length,
+                              })
                             : ""}
                       </small>
                     )}
                     <button
                       className="end"
-                      title="最大化或还原"
+                      title={t(lang, "maximizeOrRestoreTitle")}
                       onClick={() => {
                         max(full === n ? -1 : n);
                         update({ fold: layout.fold.filter((i) => i !== n) });
@@ -1562,7 +1702,7 @@ function App() {
                       {full === n ? <Minimize2 /> : <Maximize2 />}
                     </button>
                     <button
-                      title="隐藏面板"
+                      title={t(lang, "hidePanelTitle")}
                       onClick={() => {
                         max(-1);
                         update({ hide: [...layout.hide, n] });
@@ -1578,60 +1718,78 @@ function App() {
                       <Board
                         data={d}
                         run={run}
-                        Avatar={Avatar}
-                        labels={labels}
+                        Avatar={(props: any) => (
+                          <Avatar {...props} lang={lang} />
+                        )}
+                        labels={Object.fromEntries(
+                          agents.map((k) => [k, agentLabel(lang, k, d.names)]),
+                        )}
+                        lang={lang}
                         open={(k: string) => {
                           aim(k);
-                          if (k === "local") allow(false);
+                          if (!writable(k)) allow(false);
+                          if (d.status[k]?.capabilities?.manual)
+                            choose("单模型");
                           edit(structuredClone(d.settings));
-                          show("选择模型");
+                          show("models");
                         }}
                       />
                     ) : n === 0 ? (
                       <div className="content">
-                        {t ? (
+                        {tActiveTask ? (
                           <>
                             {taskIndex > 0 && (
                               <button
                                 className="backTask"
                                 onClick={() => pick(0)}
                               >
-                                返回最新任务
+                                {t(lang, "backToLatestTask")}
                               </button>
                             )}
                             <div className="taskbar">
                               <select
-                                aria-label="任务记录"
+                                aria-label={t(lang, "taskHistoryAria")}
                                 value={taskIndex}
                                 onChange={(e) => pick(+e.target.value)}
                               >
                                 {c.tasks.map((v: any, i: number) => (
                                   <option value={i} key={i}>
-                                    {time(v.start)} · {v.mode}
+                                    {formatTime(lang, v.start)} ·{" "}
+                                    {modeShortLabel(lang, v.mode)}
                                   </option>
                                 ))}
                               </select>
                               <small className="end">
-                                {t.full ? "⚠ 全权限 · " : ""}
-                                {t.state}
+                                {tActiveTask.full
+                                  ? t(lang, "fullAllowedBadge") + " · "
+                                  : ""}
+                                {tActiveTask.parallel &&
+                                  tActiveTask.steps.length > 1 &&
+                                  t(lang, "parallelPrefix")}
+                                {stateLabel(lang, tActiveTask.state)}
                               </small>
                             </div>
-                            {c.activeIds?.includes(t.id) &&
-                              !t.full &&
-                              t.steps.some((s: any) => s.write && !s.end) && (
+                            {c.activeIds?.includes(tActiveTask.id) &&
+                              canUpgrade(tActiveTask) && (
                                 <div className="taskUpgrade">
-                                  {fullButton(t.id, c.id)}
-                                  <small>仅此次开发 · 原 CLI 沙箱仍生效</small>
+                                  {fullButton(tActiveTask.id, c.id)}
+                                  <small>{t(lang, "taskUpgradeHint")}</small>
                                 </div>
                               )}
-                            {t.toolRequests > 0 && (
+                            {tActiveTask.toolRequests > 0 && (
                               <small>
-                                Relay 收到 {t.toolRequests} 项工具请求 ·
-                                人工审批 {t.approvalActions || 0} 次
+                                {t(lang, "toolAuditSummary", {
+                                  requests: tActiveTask.toolRequests,
+                                  actions: tActiveTask.approvalActions || 0,
+                                })}
                               </small>
                             )}
-                            {t.steps.map((s: any, i: number) => (
-                              <div className="step" key={i} title={s.state}>
+                            {tActiveTask.steps.map((s: any, i: number) => (
+                              <div
+                                className="step"
+                                key={i}
+                                title={stateLabel(lang, s.state)}
+                              >
                                 {s.state === "已完成" ? (
                                   <CheckCircle2 className="success" />
                                 ) : s.state === "执行中" ? (
@@ -1641,97 +1799,132 @@ function App() {
                                 ) : (
                                   <TriangleAlert className="bad" />
                                 )}
-                                <span title={s.warning || s.effort}>
-                                  {s.title}
+                                <span
+                                  className="stepScope"
+                                  title={s.assignment || s.warning || s.effort}
+                                >
+                                  {s.kind
+                                    ? routeLabel(lang, s.kind, s.write)
+                                    : stepLabel(lang, s.title)}
+                                  {s.assignment && (
+                                    <small>{s.scope || s.assignment}</small>
+                                  )}
                                   {s.warning ? " ⚠" : ""}
                                 </span>
-                                <small className="end">{labels[s.agent]}</small>
+                                <small className="end">
+                                  {agentLabel(lang, s.agent, d.names) ||
+                                    s.agentName}
+                                </small>
                                 <small>
                                   {s.state === "等待审批" || s.error
-                                    ? s.state
+                                    ? stateLabel(lang, s.state)
                                     : s.start
-                                      ? duration(
-                                          (s.end || t.end || tick) - s.start,
+                                      ? formatDuration(
+                                          lang,
+                                          (s.end || tActiveTask.end || tick) -
+                                            s.start,
                                         )
-                                      : s.state}
+                                      : stateLabel(lang, s.state)}
                                 </small>
                               </div>
                             ))}
-                            {t.steps.map(
+                            {tActiveTask.steps.map(
                               (s: any, i: number) =>
                                 s.state === "执行中" &&
                                 s.deadline && (
                                   <div key={i} className="activity">
                                     <small>
-                                      {labels[s.agent]} ·{" "}
-                                      {s.connected ? "上次活动" : "正在连接"} ·{" "}
-                                      {duration(
+                                      {agentLabel(lang, s.agent, d.names) ||
+                                        s.agentName}{" "}
+                                      ·{" "}
+                                      {s.connected
+                                        ? t(lang, "lastActivity")
+                                        : t(lang, "connectingStatus")}{" "}
+                                      ·{" "}
+                                      {formatDuration(
+                                        lang,
                                         Math.max(0, tick - s.lastActivity),
                                       )}
-                                      {s.connected ? "前" : ""}
+                                      {s.connected
+                                        ? t(lang, "timeAgoSuffix")
+                                        : ""}
                                     </small>
                                     {(tick - s.lastActivity > 120000 ||
                                       s.deadline - tick < 60000) && (
                                       <div>
-                                        若无进展，
-                                        {duration(
-                                          Math.max(0, s.deadline - tick),
-                                        )}
-                                        后停止{" "}
+                                        {t(lang, "idleStopWarning", {
+                                          time: formatDuration(
+                                            lang,
+                                            Math.max(0, s.deadline - tick),
+                                          ),
+                                        })}{" "}
                                         <button
                                           onClick={() =>
                                             run("extend", {
-                                              tid: t.id,
+                                              tid: tActiveTask.id,
                                               step: i,
                                             })
                                           }
                                         >
-                                          延长等待
+                                          {t(lang, "extendWait")}
                                         </button>
                                       </div>
                                     )}
                                   </div>
                                 ),
                             )}
-                            {t.state === "等待验收" && !t.files.length && (
-                              <button
-                                className="apply"
-                                onClick={() => run("accept", { tid: t.id })}
-                              >
-                                确认验收
-                              </button>
+                            {tActiveTask.state === "等待验收" &&
+                              !tActiveTask.files.length && (
+                                <button
+                                  className="apply"
+                                  onClick={() =>
+                                    run("accept", { tid: tActiveTask.id })
+                                  }
+                                >
+                                  {t(lang, "confirmAccept")}
+                                </button>
+                              )}
+                            {tActiveTask.corrected && (
+                              <small>{tActiveTask.corrected}</small>
                             )}
-                            {t.corrected && <small>{t.corrected}</small>}
-                            {t.steps
+                            {tActiveTask.steps
                               .filter((s: any) => s.warning)
                               .map((s: any, i: number) => (
                                 <small key={i}>
-                                  {labels[s.agent]} · {s.warning}
+                                  {agentLabel(lang, s.agent, d.names) ||
+                                    s.agentName}{" "}
+                                  · {s.warning}
                                 </small>
                               ))}
-                            {t.testWarning && (
-                              <div className="alert">{t.testWarning}</div>
+                            {tActiveTask.testWarning && (
+                              <div className="alert">
+                                {tActiveTask.testWarning}
+                              </div>
                             )}
-                            {t.remaining && (
+                            {tActiveTask.remaining && (
                               <p>
-                                副本没有新变化，已停止重复修复 · {t.remaining}
+                                {t(lang, "noNewChangesStopped", {
+                                  msg: tActiveTask.remaining,
+                                })}
                               </p>
                             )}
-                            {t.error && (
+                            {tActiveTask.error && (
                               <div
                                 className={
                                   historicalBlock ? "success" : "alert"
                                 }
                               >
                                 {historicalBlock
-                                  ? "历史拦截 · 当前工作区已干净"
-                                  : t.error}
+                                  ? t(lang, "historicalBlockClean")
+                                  : tActiveTask.error}
                               </div>
                             )}
                             {c.tasks.length > 1 && (
                               <details className="history" open>
                                 <summary>
-                                  历史任务 · {c.tasks.length - 1}
+                                  {t(lang, "historyTasksSummary", {
+                                    count: c.tasks.length - 1,
+                                  })}
                                 </summary>
                                 {c.tasks.slice(1).map((v: any, j: number) => (
                                   <button
@@ -1742,29 +1935,32 @@ function App() {
                                     title={v.title}
                                     onClick={() => pick(j + 1)}
                                   >
-                                    <span>{v.title || v.mode}</span>
-                                    <b>{v.state}</b>
+                                    <span>
+                                      {v.title || modeShortLabel(lang, v.mode)}
+                                    </span>
+                                    <b>{stateLabel(lang, v.state)}</b>
                                     <small>
-                                      {new Date(v.start).toLocaleString(
-                                        "zh-CN",
-                                        {
-                                          month: "numeric",
-                                          day: "numeric",
-                                          hour: "2-digit",
-                                          minute: "2-digit",
-                                        },
-                                      )}{" "}
-                                      · {v.mode} ·{" "}
+                                      {formatShortDateTime(lang, v.start)} ·{" "}
+                                      {modeShortLabel(lang, v.mode)} ·{" "}
                                       {[
                                         ...new Set(
                                           v.steps.map(
-                                            (s: any) => labels[s.agent],
+                                            (s: any) =>
+                                              agentLabel(
+                                                lang,
+                                                s.agent,
+                                                d.names,
+                                              ) || s.agentName,
                                           ),
                                         ),
-                                      ].join("、")}{" "}
+                                      ].join(
+                                        lang === "zh-CN" ? "、" : ", ",
+                                      )}{" "}
                                       ·{" "}
-                                      {v.end ? duration(v.end - v.start) : "—"}{" "}
-                                      · {v.files.length} 个文件
+                                      {v.end
+                                        ? formatDuration(lang, v.end - v.start)
+                                        : "—"}{" "}
+                                      · {formatFilesCount(lang, v.files.length)}
                                     </small>
                                   </button>
                                 ))}
@@ -1774,7 +1970,8 @@ function App() {
                         ) : (
                           <div className="empty">
                             <ListChecks />
-                            还没有任务<small>发送消息后，在这里跟踪进度</small>
+                            {t(lang, "emptyTasksTitle")}
+                            <small>{t(lang, "emptyTasksSub")}</small>
                           </div>
                         )}
                       </div>
@@ -1783,16 +1980,17 @@ function App() {
                         key={
                           p?.id +
                           ":" +
-                          t?.id +
+                          tActiveTask?.id +
                           ":" +
-                          t?.state +
+                          tActiveTask?.state +
                           ":" +
                           workspace.state?.files.length +
                           ":" +
                           focusGit
                         }
                         workspace={workspace}
-                        task={t}
+                        task={tActiveTask}
+                        lang={lang}
                         review={review}
                         preview={async (f) => {
                           const data =
@@ -1804,17 +2002,23 @@ function App() {
                                 });
                           if (data) {
                             edit(data);
-                            show("文件差异");
+                            show("diff");
                           }
                         }}
                         undo={(task) => {
                           if (
                             confirm(
-                              "回滚以下变更？新增文件将被删除。\n" +
+                              t(lang, "undoConfirmPrefix") +
+                                "\n" +
                                 p.dir +
                                 "\n" +
                                 task.files
-                                  .map((f) => f.kind + " " + f.name)
+                                  .map(
+                                    (f) =>
+                                      fileKindLabel(lang, f.kind) +
+                                      " " +
+                                      f.name,
+                                  )
                                   .join("\n"),
                             )
                           )
@@ -1823,7 +2027,7 @@ function App() {
                       />
                     ) : (
                       <pre className="terminal" ref={term}>
-                        {t?.log || "等待 CLI 输出…"}
+                        {tActiveTask?.log || t(lang, "waitingCliOutput")}
                       </pre>
                     ))}
                 </section>
@@ -1841,31 +2045,47 @@ function App() {
           <div
             className={
               "dialog " +
-              (["文件差异", "写回项目", "提交到本地 Git"].includes(dialog)
-                ? "wide"
-                : "")
+              (["diff", "writeback", "commit"].includes(dialog) ? "wide" : "")
             }
           >
             <header>
-              {dialog}
+              {dialogTitle(lang, dialog)}
               <button className="end" onClick={() => show("")}>
                 <X />
               </button>
             </header>
-            <div className={dialog === "选择模型" ? "form modelForm" : "form"}>
-              {dialog === "待审批窗口" && approvalCards}
-              {(dialog === "写回项目" || dialog === "提交到本地 Git") && (
+            <div className={dialog === "models" ? "form modelForm" : "form"}>
+              {dialog === "connections" && (
+                <Connections
+                  data={d}
+                  lang={lang}
+                  run={async (op: string, payload: any) => {
+                    const result = await api(op, payload);
+                    await syncState();
+                    if (result.id && payload.entry?.kind !== "web") {
+                      aim(result.id);
+                      choose("单模型");
+                      allow(false);
+                      setDanger(false);
+                    }
+                    show("");
+                  }}
+                />
+              )}
+              {dialog === "approvals" && approvalCards}
+              {(dialog === "writeback" || dialog === "commit") && (
                 <Review
                   key={reviewId}
+                  lang={lang}
                   row={workspace.rows.find(
                     (r) =>
                       r.task.id === reviewId &&
                       r.task.state ===
-                        (dialog === "写回项目" ? "等待验收" : "已应用"),
+                        (dialog === "writeback" ? "等待验收" : "已应用"),
                   )}
                   dir={p.dir}
                   workspace={workspace}
-                  commit={dialog === "提交到本地 Git"}
+                  commit={dialog === "commit"}
                   submit={async (op, opts) => {
                     const result = await run(op, opts);
                     workspace.refresh();
@@ -1873,14 +2093,16 @@ function App() {
                       show("");
                       warn(
                         result.commit
-                          ? "已提交到本地 Git · " + result.commit.slice(0, 8)
-                          : "已写回原项目，可在「文件变更 → 原项目」检查并提交",
+                          ? t(lang, "committedToast", {
+                              hash: result.commit.slice(0, 8),
+                            })
+                          : t(lang, "savedWritebackToast"),
                       );
                     }
                   }}
                 />
               )}
-              {dialog === "文件权限" && (
+              {dialog === "permissions" && (
                 <>
                   <button
                     className={"permission " + (!write ? "active" : "")}
@@ -1891,14 +2113,11 @@ function App() {
                       show("");
                     }}
                   >
-                    <b>只读模式 · 适合咨询和审查</b>
-                    <small>
-                      支持文件工具的智能体可以查看项目副本。Relay
-                      不会将修改写回原目录。只读不代表离线，云端智能体仍需处理你发送的内容。
-                    </small>
+                    <b>{t(lang, "permReadTitle")}</b>
+                    <small>{t(lang, "permReadDesc")}</small>
                   </button>
                   <button
-                    disabled={mode === "单模型" && target === "local"}
+                    disabled={mode === "单模型" && !writable(target)}
                     className={
                       "permission " + (write && !danger ? "active" : "")
                     }
@@ -1908,14 +2127,12 @@ function App() {
                       show("");
                     }}
                   >
-                    <b>副本开发 · 适合修改代码</b>
-                    <small>
-                      工作区干净时，允许执行者在独立副本里编辑和测试。核对差异后，在写回窗口点击「确认写回项目」才会修改原文件。
-                    </small>
+                    <b>{t(lang, "permWriteTitle")}</b>
+                    <small>{t(lang, "permWriteDesc")}</small>
                   </button>
                   <button
                     className="permission dangerous"
-                    disabled={mode === "单模型" && target === "local"}
+                    disabled={mode === "单模型" && !writable(target)}
                     onClick={() => {
                       allow(true);
                       setDanger(true);
@@ -1923,18 +2140,15 @@ function App() {
                     }}
                   >
                     <b>
-                      <TriangleAlert /> 全权限 · 高风险，仅限下一次任务
+                      <TriangleAlert /> {t(lang, "permFullTitle")}
                     </b>
-                    <small>
-                      仅开发执行者使用。CLI
-                      可以跳过工具确认并访问副本之外的文件、执行命令和联网，可能造成数据泄露或丢失。不能保证原项目只在写回时变化。发送一次后恢复审批。
-                    </small>
+                    <small>{t(lang, "permFullDesc")}</small>
                   </button>
                   {p && (
                     <label>
-                      当前项目默认权限
+                      {t(lang, "projectDefaultPerm")}
                       <select
-                        aria-label="当前项目默认权限"
+                        aria-label={t(lang, "projectDefaultPerm")}
                         value={p.defaultWrite ? "write" : "read"}
                         onChange={(e) =>
                           run("projectMode", {
@@ -1943,37 +2157,30 @@ function App() {
                           })
                         }
                       >
-                        <option value="read">只读模式</option>
-                        <option value="write">副本开发</option>
+                        <option value="read">{t(lang, "permReadOnly")}</option>
+                        <option value="write">{t(lang, "modeCopyDev")}</option>
                       </select>
                     </label>
                   )}
-                  <small>
-                    常规模式下，CLI
-                    发起的审批每个任务首次弹窗提醒，后续可在右侧待审批查看。可一次批准本任务的常规副本编辑。已启动的
-                    CLI 切到全权限后免 Relay 审批，原沙箱仍生效。
-                  </small>
-                  <small>
-                    本地模型只支持文本问答。群聊并行回复，只有首位执行者可开发。交叉复核需使用副本开发，切换到只读会返回单模型。实际可用工具受各
-                    CLI 权限控制。
-                  </small>
+                  <small>{t(lang, "permNote1")}</small>
+                  <small>{t(lang, "permNote2")}</small>
                 </>
               )}
-              {dialog === "新建项目" && (
+              {dialog === "newProject" && (
                 <>
                   <label>
-                    项目名称
+                    {t(lang, "projectNameLabel")}
                     <input
                       autoFocus
-                      placeholder="我的项目"
+                      placeholder={t(lang, "projectNamePlaceholder")}
                       value={form.name}
                       onChange={(e) => edit({ ...form, name: e.target.value })}
                     />
                   </label>
                   <label>
-                    本地目录
+                    {t(lang, "localDirLabel")}
                     <input
-                      placeholder="留空创建独立 Git 仓库"
+                      placeholder={t(lang, "localDirPlaceholder")}
                       value={form.dir}
                       onChange={(e) => edit({ ...form, dir: e.target.value })}
                     />
@@ -1985,7 +2192,7 @@ function App() {
                     }}
                   >
                     <FolderOpen />
-                    选择本地 Git 根目录
+                    {t(lang, "chooseGitRoot")}
                   </button>
                   <button
                     className="primary"
@@ -1993,11 +2200,11 @@ function App() {
                       if (await run("create", form)) show("");
                     }}
                   >
-                    创建项目
+                    {t(lang, "createProjectBtn")}
                   </button>
                 </>
               )}
-              {dialog === "选择模型" && (
+              {dialog === "models" && (
                 <>
                   {agents.map((k) => (
                     <div key={k} className="model">
@@ -2005,67 +2212,114 @@ function App() {
                         className={target === k ? "active" : ""}
                         onClick={() => {
                           aim(k);
-                          if (k === "local") allow(false);
+                          if (d.status[k]?.capabilities?.manual)
+                            choose("单模型");
+                          if (!writable(k)) allow(false);
                         }}
                       >
-                        <Avatar a={k} size={22} />
-                        {labels[k]}
+                        <Avatar a={k} size={22} lang={lang} />
+                        {agentLabel(lang, k, d.names)}
                         {target === k && <Check />}
                       </button>
                       {modelSelect(k, form, (v) => {
                         aim(k);
-                        if (k === "local") allow(false);
+                        if (!writable(k)) allow(false);
                         edit(selectModel(form, k, v));
                       })}
-                      <Effort x={form} k={k} info={d.status[k]} change={edit} />
+                      <Effort
+                        x={form}
+                        k={k}
+                        info={d.status[k]}
+                        change={edit}
+                        lang={lang}
+                      />
                     </div>
                   ))}
                   {limits}
-                  <small>
-                    群聊默认并行，也可用 @ 指定成员。交叉复核时所选 CLI
-                    规划并审查，另一位按左侧顺位执行。图片仅支持首位为 Codex。
-                  </small>
+                  <small>{t(lang, "modelDialogHint")}</small>
                 </>
               )}
-              {dialog === "工作台设置" && (
+              {dialog === "settings" && (
                 <>
                   <div className="line">
-                    <Avatar a="user" />
-                    用户
+                    <Avatar a="user" lang={lang} />
+                    {t(lang, "userLabel")}
                     <button
                       className="end"
                       onClick={() => update({ dark: !layout.dark })}
                     >
-                      {layout.dark ? "浅色" : "深色"}主题
+                      {layout.dark
+                        ? t(lang, "lightThemeBtn")
+                        : t(lang, "darkThemeBtn")}
                     </button>
-                    <button onClick={() => show("布局设置")}>布局设置</button>
+                    <button onClick={() => show("layout")}>
+                      {t(lang, "layoutSettingsBtn")}
+                    </button>
                   </div>
-                  <h3>连接与模型</h3>
+                  <div className="line langRow">
+                    <span id="relay-lang-label">{t(lang, "language")}</span>
+                    <div
+                      className="langSwitch end"
+                      role="group"
+                      aria-labelledby="relay-lang-label"
+                    >
+                      <button
+                        type="button"
+                        className={lang === "en" ? "active" : ""}
+                        aria-pressed={lang === "en"}
+                        onClick={() => switchLang("en")}
+                      >
+                        English
+                      </button>
+                      <button
+                        type="button"
+                        className={lang === "zh-CN" ? "active" : ""}
+                        aria-pressed={lang === "zh-CN"}
+                        onClick={() => switchLang("zh-CN")}
+                      >
+                        简体中文
+                      </button>
+                    </div>
+                  </div>
+                  <div className="line">
+                    <h3>{t(lang, "connectionsAndModels")}</h3>
+                    <button className="end" onClick={manage}>
+                      <Plus />
+                      {t(lang, "manageAgentsTitle")}
+                    </button>
+                  </div>
                   {agents.map((k) => (
                     <div className="line" key={k}>
-                      <Avatar a={k} size={23} />
-                      {labels[k]}
-                      <small className="end">{d.status[k].version}</small>
+                      <Avatar a={k} size={23} lang={lang} />
+                      {agentLabel(lang, k, d.names)}
+                      <small className="end">
+                        {statusVersionLabel(lang, d.status[k].version)}
+                      </small>
                     </div>
                   ))}
                   <label>
-                    自动调度偏好
+                    {t(lang, "autoDispatchPrefer")}
                     <select
                       value={form.prefer}
                       onChange={(e) =>
                         edit({ ...form, prefer: e.target.value })
                       }
                     >
-                      {agents.map((k) => (
+                      {!group.length && (
+                        <option value="">
+                          {t(lang, "noSchedulableMembers")}
+                        </option>
+                      )}
+                      {group.map((k) => (
                         <option value={k} key={k}>
-                          {labels[k]}
+                          {agentLabel(lang, k, d.names)}
                         </option>
                       ))}
                     </select>
                   </label>
-                  <h3>额度与上下文</h3>
+                  <h3>{t(lang, "quotaAndContext")}</h3>
                   <label>
-                    自动压缩阈值 · tokens
+                    {t(lang, "autoCompactTokens")}
                     <select
                       value={form.threshold || 0}
                       onChange={(e) =>
@@ -2082,36 +2336,28 @@ function App() {
                         <option key={n} value={n}>
                           {n
                             ? n.toLocaleString()
-                            : "默认 · " + (form.save ? "12,000" : "32,000")}
+                            : t(lang, "defaultThresholdLabel", {
+                                val: form.save ? "12,000" : "32,000",
+                              })}
                         </option>
                       ))}
                     </select>
                   </label>
-                  <small>
-                    达到阈值后压缩本地历史。实际发送量仍受模型窗口和输入预算保护。连接完成后连续
-                    1 小时没有进展才停止，审批不计时。
-                  </small>
+                  <small>{t(lang, "settingsCompactNote")}</small>
                   {limits}
-                  <small>
-                    DeepSeek Harness ·
-                    官方额度暂不可获取。右侧模型看板展开额度，可设置保留线。
-                  </small>
-                  {Object.entries({
-                    compress: "摘要字符上限（300–8000）",
-                  }).map(([k, v]) => (
-                    <label key={k}>
-                      {v}
-                      <input
-                        type="number"
-                        value={form[k]}
-                        onChange={(e) =>
-                          edit({ ...form, [k]: +e.target.value })
-                        }
-                      />
-                    </label>
-                  ))}
+                  <small>{t(lang, "deepseekQuotaNote")}</small>
                   <label>
-                    节省额度 · 短问答优先本地
+                    {t(lang, "summaryCharLimit")}
+                    <input
+                      type="number"
+                      value={form.compress}
+                      onChange={(e) =>
+                        edit({ ...form, compress: +e.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t(lang, "saveQuotaMode")}
                     <input
                       type="checkbox"
                       checked={form.save}
@@ -2121,27 +2367,24 @@ function App() {
                     />
                   </label>
 
-                  <small>
-                    仅限本机 · 远程访问及 Drive
-                    同步关闭。在线表示可执行文件或模型已检测到，授权以调用结果为准。
-                  </small>
+                  <small>{t(lang, "settingsPrivacyNote")}</small>
                 </>
               )}
-              {["工作台设置", "选择模型"].includes(dialog) && (
+              {["settings", "models"].includes(dialog) && (
                 <button
                   className="primary"
                   onClick={async () => {
                     if (await run("settings", { settings: form })) show("");
                   }}
                 >
-                  保存设置
+                  {t(lang, "saveSettings")}
                 </button>
               )}
-              {dialog === "布局设置" && (
+              {dialog === "layout" && (
                 <>
                   {layout.order.map((n, i) => (
                     <div className="line" key={n}>
-                      {panels[n]}
+                      {panelTitle(lang, n)}
                       <button
                         className="end"
                         disabled={!i}
@@ -2153,7 +2396,7 @@ function App() {
                         }}
                       >
                         <ChevronUp />
-                        上移
+                        {t(lang, "moveUp")}
                       </button>
                       <button
                         onClick={() =>
@@ -2164,7 +2407,9 @@ function App() {
                           })
                         }
                       >
-                        {layout.hide.includes(n) ? "显示" : "隐藏"}
+                        {layout.hide.includes(n)
+                          ? t(lang, "show")
+                          : t(lang, "hide")}
                       </button>
                     </div>
                   ))}
@@ -2176,41 +2421,41 @@ function App() {
                     }}
                   >
                     <RotateCcw />
-                    恢复默认布局
+                    {t(lang, "resetDefaultLayout")}
                   </button>
                 </>
               )}
-              {dialog === "对话上下文" && c?.context && (
+              {dialog === "context" && c?.context && (
                 <>
                   <div className="ctxSummary">
                     <div className="line">
                       <strong>
                         ≈ {c.context.used.toLocaleString()} tokens
                       </strong>
-                      <small className="end">自动压缩已开启</small>
+                      <small className="end">
+                        {t(lang, "autoCompactEnabled")}
+                      </small>
                     </div>
                     <progress
                       value={c.context.used}
                       max={c.context.threshold}
                     />
                     <small>
-                      本对话历史估算 · 达到{" "}
-                      {c.context.threshold.toLocaleString()} 时压缩
+                      {t(lang, "ctxProgressNote", {
+                        threshold: c.context.threshold.toLocaleString(),
+                      })}
                     </small>
                   </div>
-                  <small>
-                    仅统计 Relay
-                    保留的摘要与近期消息。项目记忆、附件、工具输出及模型内部提示会另占空间。压缩保留原文，不额外调用模型。
-                  </small>
-                  <b>各智能体最近用量</b>
+                  <small>{t(lang, "ctxScopeNote")}</small>
+                  <b>{t(lang, "agentRecentUsage")}</b>
                   <div className="ctxAgents">
                     {agents.map((k) => {
                       const a = c.context.samples[k];
                       return (
                         <div key={k}>
                           <div className="line">
-                            <Avatar a={k} size={19} />
-                            <b>{labels[k]}</b>
+                            <Avatar a={k} size={19} lang={lang} />
+                            <b>{agentLabel(lang, k, d.names)}</b>
                             <span className="end">
                               {a
                                 ? (a.estimated ? "≈ " : "") +
@@ -2218,39 +2463,44 @@ function App() {
                                   (a.size
                                     ? " / " + a.size.toLocaleString()
                                     : "")
-                                : "暂无记录"}
+                                : t(lang, "noUsageYet")}
                             </span>
                           </div>
                           {a && (
                             <small>
-                              {a.source} · {time(a.at)}
+                              {meterSourceLabel(lang, a.source)} ·{" "}
+                              {formatTime(lang, a.at)}
                               {a.size
                                 ? " · " +
                                   ((a.used * 100) / a.size).toFixed(1) +
                                   "%"
-                                : " · 窗口上限未知"}
-                              {a.rotate ? " · 已切换为摘要" : ""}
+                                : " · " + t(lang, "unknownWindowLimit")}
+                              {a.rotate
+                                ? " · " + t(lang, "switchedToSummary")
+                                : ""}
                             </small>
                           )}
                         </div>
                       );
                     })}
                   </div>
-                  <small>
-                    Codex 每次使用临时线程。原生会话达到已知窗口的 75%
-                    时换新。未报告窗口的会话使用本地估算保护，不代表官方额度。
-                  </small>
+                  <small>{t(lang, "ctxRotationNote")}</small>
                   {c.context.at && (
                     <>
                       <b>
-                        已压缩 {c.context.count} 次 · {c.context.reason}
+                        {t(lang, "compactedStats", {
+                          count: c.context.count,
+                          reason: contextReasonLabel(lang, c.context.reason),
+                        })}
                       </b>
                       <small>
-                        {new Date(c.context.at).toLocaleString("zh-CN")} ·
-                        已整理前 {c.context.through} 条消息
+                        {t(lang, "compactedSummaryThrough", {
+                          time: formatDateTime(lang, c.context.at),
+                          through: c.context.through,
+                        })}
                       </small>
                       <details>
-                        <summary>查看本对话摘要</summary>
+                        <summary>{t(lang, "viewChatSummary")}</summary>
                         <pre className="ctxText">{c.context.summary}</pre>
                       </details>
                     </>
@@ -2258,7 +2508,7 @@ function App() {
                   <div className="line">
                     <button onClick={mem}>
                       <Brain />
-                      项目记忆
+                      {t(lang, "projectMemoryBtn")}
                     </button>
                     <button
                       className="primary end"
@@ -2269,25 +2519,25 @@ function App() {
                       }
                       onClick={async () => {
                         if (await run("compact"))
-                          warn("已压缩当前对话，下次从摘要继续");
+                          warn(t(lang, "compactedToast"));
                       }}
                     >
-                      立即压缩
+                      {t(lang, "compactNowBtn")}
                     </button>
                   </div>
                 </>
               )}
-              {dialog === "共享记忆" && (
+              {dialog === "memory" && (
                 <>
                   <small>
-                    {p.name} · {p.dir}
+                    {projectNameLabel(lang, p.name)} · {p.dir}
                   </small>
                   <textarea
                     rows={12}
                     value={form.memory}
                     onChange={(e) => edit({ ...form, memory: e.target.value })}
                   />
-                  <b>阶段摘要 · 本地截取</b>
+                  <b>{t(lang, "stageSummaryLocal")}</b>
                   <textarea
                     rows={5}
                     value={form.summary}
@@ -2296,18 +2546,18 @@ function App() {
                   <div className="line">
                     <button
                       onClick={async () => {
-                        show("对话上下文");
+                        show("context");
                       }}
                     >
-                      查看与压缩上下文
+                      {t(lang, "viewAndCompactCtx")}
                     </button>
                     <button
                       onClick={() => {
-                        if (confirm("清空项目记忆及摘要？原始对话保留。"))
+                        if (confirm(t(lang, "clearMemoryConfirm")))
                           edit({ ...form, memory: "", summary: "" });
                       }}
                     >
-                      清空
+                      {t(lang, "clearBtn")}
                     </button>
                     <button
                       onClick={() => {
@@ -2315,7 +2565,7 @@ function App() {
                         a.href = URL.createObjectURL(
                           new Blob([form.memory + "\n\n" + form.summary]),
                         );
-                        a.download = p.name + ".md";
+                        a.download = projectNameLabel(lang, p.name) + ".md";
                         a.click();
                         URL.revokeObjectURL(a.href);
                       }}
@@ -2326,10 +2576,12 @@ function App() {
                   </div>
                   <button
                     onClick={() =>
-                      run("reset").then((b) => b && warn("下次将新建 CLI 会话"))
+                      run("reset").then(
+                        (b) => b && warn(t(lang, "disconnectedNativeToast")),
+                      )
                     }
                   >
-                    断开当前对话原生会话
+                    {t(lang, "disconnectNativeBtn")}
                   </button>
                   <button
                     className="primary"
@@ -2343,11 +2595,11 @@ function App() {
                         show("");
                     }}
                   >
-                    保存项目记忆
+                    {t(lang, "saveMemoryBtn")}
                   </button>
                 </>
               )}
-              {dialog === "文件差异" && (
+              {dialog === "diff" && (
                 <>
                   <b>{form.name}</b>
                   <Patch patch={form.patch} />

@@ -19,10 +19,10 @@ try {
       .locator('[title="' + title + '"]')
       .first()
       .click();
-  await click("新建项目");
+  await click("New Project");
   const project = "本地推理验收 " + Date.now().toString().slice(-5);
-  await page.getByPlaceholder("我的项目").fill(project);
-  await page.getByText("创建项目", { exact: true }).click();
+  await page.getByPlaceholder("My Project").fill(project);
+  await page.getByText("Create Project", { exact: true }).click();
   await page.locator(".crumb").filter({ hasText: project }).waitFor();
   const before = await state();
   await page.locator("button.new").click();
@@ -30,7 +30,7 @@ try {
   assert.equal((await state()).chats.length, before.chats.length + 1);
   await page
     .locator(".agentPriority button")
-    .filter({ hasText: "本地模型" })
+    .filter({ hasText: "Local Model" })
     .first()
     .click();
   await page
@@ -39,24 +39,24 @@ try {
   await page.locator(".composer textarea").press("Enter");
   await page
     .locator(".taskbar")
-    .getByText("已完成")
+    .getByText(/Completed|已完成/)
     .waitFor({ timeout: 90000 });
   assert.ok((await state()).chats[0].messages.at(-1).text);
   await snap("Relay-local");
-  await click("共享记忆");
+  await click("Shared Memory");
   await page
     .locator(".form textarea")
     .first()
     .fill("## 项目目标\n仅验证本地推理");
-  await page.getByText("保存项目记忆").click();
+  await page.getByText("Save Project Memory").click();
   await page.waitForTimeout(350);
   const data = await state();
   assert.ok(data.projects.at(-1).memory.includes("仅验证本地推理"));
   assert.ok(!data.projects[0].memory.includes("仅验证本地推理"));
-  await click("设置");
+  await click("Settings");
   await page
     .locator(".form .quota")
-    .getByText(/官方额度快照/)
+    .getByText(/Official Quota Snapshot/i)
     .waitFor();
   await page.locator(".dialog header button").click();
   const real = data.chats.find((c) =>

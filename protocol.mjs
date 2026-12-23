@@ -1,13 +1,16 @@
+import { windows, terminate } from "./platform.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import path from "node:path";
 import fs from "node:fs";
+import { t } from "./i18n.mjs";
 
 const pretty = (x) => (typeof x === "string" ? x : JSON.stringify(x, null, 2));
-const clientInfo = { name: "relay", version: "1.1.0", title: "Relay" };
+const clientInfo = { name: "relay", version: "1.2.0", title: "Relay" };
 function rpc(exe, args, opts, run, notify, request, emit) {
   const child = (run.child = spawn(exe, args, {
     windowsHide: process.env.RELAY_HIDDEN_HOST !== "1",
+    detached: !windows,
     stdio: "pipe",
     ...opts,
   }));
@@ -32,7 +35,7 @@ function rpc(exe, args, opts, run, notify, request, emit) {
   child.on("error", close);
   child.stdin.on("error", close);
   child.on("close", (code) =>
-    close(Error("CLI 连接已关闭 (" + code + ") " + err.slice(-400))),
+    close(Error(t("cliClosed", { code, err: err.slice(-400) }))),
   );
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (d) => {
@@ -67,7 +70,7 @@ function rpc(exe, args, opts, run, notify, request, emit) {
       const c = calls.get(id);
       calls.delete(id);
       run.touch?.();
-      if (error) c.reject(Error(error.message || "协议调用失败"));
+      if (error) c.reject(Error(error.message || t("rpcFailed")));
       else c.resolve(result);
     }
   });
@@ -85,7 +88,7 @@ function rpc(exe, args, opts, run, notify, request, emit) {
     end() {
       child.stdin.end();
       const grace = setTimeout(() => {
-        if (child.exitCode == null && !child.killed) child.kill();
+        if (child.exitCode == null && !child.killed) terminate(child);
       }, 3000);
       grace.unref();
       run.child = null;
@@ -94,27 +97,29 @@ function rpc(exe, args, opts, run, notify, request, emit) {
 }
 
 export async function codexDecision(method, p, ask, item) {
-  const decide = async (kind, detail) =>
+  const decide = async (kind, detail, type = kind) =>
     await ask({
       kind,
+      type,
       detail: pretty(detail),
       cwd: p.cwd,
       reason: p.reason,
       sensitive:
         !!p.networkApprovalContext ||
-        (kind !== "执行命令" && kind !== "文件变更") ||
+        (type !== "command" && type !== "fileChange") ||
         !!p.grantRoot,
     });
   switch (method) {
     case "item/commandExecution/requestApproval":
       return {
         decision: (await decide(
-          "执行命令",
+          t("approvalCommand"),
           p.command ||
             p.networkApprovalContext ||
             p.commandActions ||
             item ||
             p.kind,
+          "command",
         ))
           ? "accept"
           : "decline",
@@ -122,15 +127,20 @@ export async function codexDecision(method, p, ask, item) {
     case "item/fileChange/requestApproval":
       return {
         decision: (await decide(
-          "文件变更",
+          t("approvalFileChange"),
           item?.changes || p.grantRoot || p.itemId,
+          "fileChange",
         ))
           ? "accept"
           : "decline",
       };
     case "item/permissions/requestApproval":
       return {
-        permissions: (await decide("本轮扩展权限", p.permissions))
+        permissions: (await decide(
+          t("approvalTurnPermissions"),
+          p.permissions,
+          "permissions",
+        ))
           ? p.permissions
           : {},
         scope: "turn",
@@ -141,6 +151,7 @@ export async function codexDecision(method, p, ask, item) {
       const allow = await decide(
         "MCP · " + p.serverName,
         p.message || p.serverName,
+        "mcp",
       );
       return {
         action: allow ? "accept" : "decline",
@@ -148,7 +159,7 @@ export async function codexDecision(method, p, ask, item) {
       };
     }
     default:
-      throw Error("Relay 暂不支持此请求：" + method);
+      throw Error(t("unsupportedRequest", { method }));
   }
 }
 export function fatalItem(i) {
@@ -186,9 +197,9 @@ export async function codexTurn(exe, o, run, emit) {
     refused = false;
   const done = new Promise((resolve) => (finish = resolve));
   const prompt = async (detail) => {
-    if (!o.write && detail.kind === "文件变更") {
+    if (!o.write && (detail.type === "fileChange" || detail.kind === "文件变更")) {
       refused = true;
-      emit({ log: "只读任务阻止了文件修改" });
+      emit({ log: t("logReadOnlyBlockedFile") });
       return false;
     }
     const yes = await run.ask(detail);
@@ -223,7 +234,7 @@ export async function codexTurn(exe, o, run, emit) {
             meter: {
               used: p.tokenUsage.last.totalTokens,
               size: p.tokenUsage.modelContextWindow,
-              source: "Codex 最近一次调用",
+              source: t("meterCodexLast"),
             },
           });
         const u = p.tokenUsage?.last;
@@ -255,11 +266,10 @@ export async function codexTurn(exe, o, run, emit) {
           });
         if (i.status === "declined") refused = true;
         if (fatalItem(i))
-          failure =
-            i.aggregatedOutput?.slice(-500) || "命令无法启动或文件变更失败";
+          failure = i.aggregatedOutput?.slice(-500) || t("codexFatalCommand");
       }
       if (method === "error" && !p.willRetry)
-        failure = p.error?.message || "Codex 执行失败";
+        failure = p.error?.message || t("codexExecFailed");
       if (method === "turn/completed") finish(p.turn);
     },
     (method, p) => codexDecision(method, p, prompt, items.get(p.itemId)),
@@ -270,14 +280,13 @@ export async function codexTurn(exe, o, run, emit) {
     api.send("initialized", {});
     const config = codexOptions(o);
     const r = await api.call("thread/start", config);
-    if (r.thread?.ephemeral !== true)
-      throw Error("Codex 未确认临时线程，已阻止发送以保护桌面历史");
+    if (r.thread?.ephemeral !== true) throw Error(t("codexNoEphemeral"));
     run.touch?.(true);
     sid = r.thread.id;
     if (!o.full && r.sandbox?.type === "dangerFullAccess")
-      throw Error("CLI 未应用沙箱，已中止");
+      throw Error(t("codexNoSandbox"));
     emit({
-      log: "Codex App Server · 临时线程 · " + r.model + " · " + config.sandbox,
+      log: t("codexAppServerLog", { model: r.model, sandbox: config.sandbox }),
     });
     await api.call("turn/start", {
       threadId: sid,
@@ -288,11 +297,11 @@ export async function codexTurn(exe, o, run, emit) {
       ],
     });
     const turn = await Promise.race([done, api.lost]);
-    if (refused) throw Error("权限已拒绝，当前操作未获授权");
+    if (refused) throw Error(t("permissionDeniedNotAuthorized"));
     if (failure || turn.status !== "completed")
       throw Error(turn.error?.message || failure || turn.status);
     const text = [...parts.values()].join("\n\n").trim();
-    if (!text) throw Error("Codex 未返回正文");
+    if (!text) throw Error(t("codexNoText"));
     return { text, usage };
   } finally {
     api.end();
@@ -371,7 +380,7 @@ export function workspaceAccess(tool, cwd, write) {
     for (const part of relative.split(path.sep)) {
       if (
         /[. ]$/.test(part) ||
-        /^(\.git|\.env.*|\.ssh|\.codex|\.gemini|\.agy|\.npmrc|auth\.json|credentials.*|.*\.(pem|key|pfx)|\.data|con|prn|aux|nul|com\d|lpt\d)$/i.test(
+        /^(\.git|\.env.*|\.ssh|\.codex|\.claude|\.cursor|\.copilot|\.opencode|\.aws|\.gemini|\.agy|\.npmrc|auth\.json|credentials.*|.*\.(pem|key|pfx)|\.data|con|prn|aux|nul|com\d|lpt\d)$/i.test(
           part,
         )
       )
@@ -400,7 +409,8 @@ export async function acpDecision(p, ask, known = {}) {
     locations: tool.locations,
     content: tool.content,
   });
-  const yes = once && (await ask({ kind: tool.title || "工具调用", detail }));
+  const yes =
+    once && (await ask({ kind: tool.title || t("approvalToolCall"), detail }));
   const choice = yes ? once : reject;
   return {
     outcome: choice
@@ -410,9 +420,25 @@ export async function acpDecision(p, ask, known = {}) {
 }
 
 export function acpOptions(adapter, o) {
+  if (adapter.args) {
+    if (o.full) throw Error(t("acpNoFull"));
+    return {
+      dsh: false,
+      args: adapter.args,
+      mode: o.write ? t("acpModeApproval") : t("acpModeReadOnly"),
+      opts: { cwd: o.cwd },
+    };
+  }
   const dsh = adapter.id === "deepseek";
   const args = dsh
-    ? [adapter.bin, "acp", "--patch", path.resolve("dsh-acp.yml")]
+    ? [
+        ...(adapter.exe && adapter.exe !== process.execPath
+          ? []
+          : [adapter.bin]),
+        "acp",
+        "--patch",
+        path.resolve("dsh-acp.yml"),
+      ]
     : [
         "acp",
         "--stdio",
@@ -433,7 +459,7 @@ export async function configureACP(api, s, sessionId, dsh, o) {
   const set = async (category, value) => {
     const option = options.find((x) => x.category === category);
     if (!option?.options?.some((x) => x.value === value))
-      throw Error("当前模型没有提供此档位：" + value + "，请重新选择");
+      throw Error(t("acpUnsupportedEffort", { value }));
     const reply = await api.call("session/set_config_option", {
       sessionId,
       configId: option.id,
@@ -441,7 +467,7 @@ export async function configureACP(api, s, sessionId, dsh, o) {
     });
     options = reply.configOptions || [];
     if (options.find((x) => x.id === option.id)?.currentValue !== value)
-      throw Error("CLI 未确认设置：" + value);
+      throw Error(t("acpUnconfirmedSetting", { value }));
   };
   if (!dsh && o.model && o.model !== s.models?.currentModelId) {
     if (o.effort)
@@ -494,7 +520,7 @@ export async function acpTurn(adapter, o, run, emit) {
         Number.isFinite(u.used) &&
         u.size > 0
       )
-        emit({ meter: { used: u.used, size: u.size, source: "ACP 会话用量" } });
+        emit({ meter: { used: u.used, size: u.size, source: t("meterAcpSession") } });
       if (u.sessionUpdate === "agent_thought_chunk")
         run.account?.(u.content?.text);
       if (
@@ -525,14 +551,18 @@ export async function acpTurn(adapter, o, run, emit) {
     },
     async (method, p) => {
       if (method !== "session/request_permission")
-        throw Error("Relay 不支持此请求：" + method);
+        throw Error(t("unsupportedRequest", { method }));
       const call = { ...tools.get(p.toolCall?.toolCallId), ...p.toolCall };
       const r = await acpDecision(
         p,
         async (detail) => {
-          if (!o.write && ["edit", "delete", "move"].includes(call.kind)) {
+          if (
+            !o.write &&
+            (["edit", "delete", "move"].includes(call.kind) ||
+              (adapter.args && workspaceAccess(call, o.cwd, false) !== "read"))
+          ) {
             refused = true;
-            emit({ log: "只读模式已阻止写入" });
+            emit({ log: t("logReadOnlyBlockedWrite") });
             return false;
           }
           const access = workspaceAccess(call, o.cwd, o.write);
@@ -558,32 +588,32 @@ export async function acpTurn(adapter, o, run, emit) {
       clientInfo,
       clientCapabilities: {},
     });
-    if (init.protocolVersion !== 1) throw Error("不支持的 ACP 版本");
+    if (init.protocolVersion !== 1) throw Error(t("acpUnsupportedVersion"));
     const s = await api.call(o.sid ? "session/resume" : "session/new", {
       cwd: o.cwd,
       mcpServers: [],
       ...(o.sid ? { sessionId: o.sid } : {}),
     });
     const sessionId = s.sessionId || o.sid;
-    if (!sessionId) throw Error("ACP 未提供会话 ID");
-    if (!dsh) {
+    if (!sessionId) throw Error(t("acpNoSessionId"));
+    if (adapter.id === "agy") {
       const modeId = "default";
       if (!o.full && s.modes?.currentModeId !== modeId)
         await api.call("session/set_mode", { sessionId, modeId });
     }
     const selected = await configureACP(api, s, sessionId, dsh, o);
-    if (o.effort) emit({ log: "CLI 已确认思考强度 · " + selected });
+    if (o.effort) emit({ log: t("acpEffortConfirmed", { selected }) });
     emit({
       log:
         "ACP · " +
         (o.effort && !dsh
-          ? (o.model || s.models?.currentModelId || "CLI 默认").replace(
+          ? (o.model || s.models?.currentModelId || t("cliDefault")).replace(
               /-(none|low|medium|high|xhigh|max)$/,
               "",
             ) +
             " · " +
             selected
-          : o.model || s.models?.currentModelId || "CLI 默认") +
+          : o.model || s.models?.currentModelId || t("cliDefault")) +
         " · " +
         mode,
     });
@@ -593,23 +623,22 @@ export async function acpTurn(adapter, o, run, emit) {
       sessionId,
       prompt: [{ type: "text", text: o.prompt }],
     });
-    if (r.stopReason === "max_tokens")
-      throw Error("ACP 输出达到 max_tokens 上限，请分步继续");
+    if (r.stopReason === "max_tokens") throw Error(t("acpMaxTokens"));
     if (r.usage)
       usage = {
         input_tokens: r.usage.inputTokens,
         output_tokens: r.usage.outputTokens,
       };
-    if (refused) throw Error("权限已拒绝，当前操作未获授权");
+    if (refused) throw Error(t("permissionDeniedNotAuthorized"));
     const failed = acpFailures(tools, o.write);
-    if (failed.fatal) throw Error("写操作或执行工具失败，请检查终端");
+    if (failed.fatal) throw Error(t("acpFatalTool"));
     if (failed.count)
       emit({
-        log: "存在 " + failed.count + " 次工具错误，请核对结果",
-        warning: "工具曾失败，请核对终端",
+        log: t("acpToolErrorsLog", { count: failed.count }),
+        warning: t("acpToolErrorsWarning"),
       });
     if (r.stopReason !== "end_turn" || !text.trim())
-      throw Error("ACP 未完成或无正文 · " + r.stopReason);
+      throw Error(t("acpIncomplete", { stopReason: r.stopReason }));
     return { sid: sessionId, text, usage };
   } finally {
     api.end();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FileCode2, GitBranch, RefreshCw } from "lucide-react";
+import { Lang, t, fileKindLabel, formatFilesCount } from "./i18n";
 
 type FileChange = {
   name: string;
@@ -109,50 +110,46 @@ export function Review({
   dir,
   submit,
   commit,
+  lang = "en",
 }: {
   row?: Row;
   workspace: Workspace;
   dir: string;
   submit: Action;
   commit: boolean;
+  lang?: Lang;
 }) {
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
-  if (!row) return <small>这批文件已处理或状态已变化，请刷新查看。</small>;
-  const { task: t, cid } = row;
+  if (!row) return <small>{t(lang, "noChangesReviewMsg")}</small>;
+  const { task: tsk, cid } = row;
   const blocked = commit
-    ? w.candidate?.task.id !== t.id
-    : w.stale(t) || !!w.state?.files.length;
+    ? w.candidate?.task.id !== tsk.id
+    : w.stale(tsk) || !!w.state?.files.length;
   return (
     <>
-      <b>{t.title}</b>
+      <b>{tsk.title}</b>
       <small className="pathText">{dir}</small>
-      {t.error && <div className="alert">{t.error}</div>}
-      {t.files.map((f) => (
+      {tsk.error && <div className="alert">{tsk.error}</div>}
+      {tsk.files.map((f) => (
         <details key={f.name} className="reviewFile">
           <summary>
-            {f.kind} · {f.name} <span className="success">+{f.plus}</span>{" "}
+            {fileKindLabel(lang, f.kind)} · {f.name}{" "}
+            <span className="success">+{f.plus}</span>{" "}
             <span className="bad">−{f.minus}</span>
           </summary>
           <Patch patch={f.patch} />
         </details>
       ))}
       <small>
-        {commit
-          ? "仅提交以上原样写回的文件到本地 Git，不推送。提交后不能使用任务回滚。"
-          : "确认后会将以上变更写入原项目，包含标记为删除的文件。写回与 Git 提交分开进行。"}
+        {commit ? t(lang, "commitExplain") : t(lang, "applyExplain")}
       </small>
-      {w.state?.self && (
-        <small>
-          Relay
-          自身的源码更新需停止服务并重新启动，前端改动会在冷启动时重新构建。
-        </small>
-      )}
+      {w.state?.self && <small>{t(lang, "selfUpdateNote")}</small>}
       {blocked && (
         <div className="alert">
-          {w.stale(t)
-            ? "旧副本与原项目内容冲突，请基于最新版重新开发。"
-            : "请先检查原项目的未提交变更。"}
+          {w.stale(tsk)
+            ? t(lang, "staleConflictWarning")
+            : t(lang, "dirtyRepoWarning")}
         </div>
       )}
       <button
@@ -165,7 +162,7 @@ export function Review({
           try {
             await submit(commit ? "commitWriteback" : "apply", {
               cid,
-              tid: t.id,
+              tid: tsk.id,
               pid: w.state?.pid,
               confirm: true,
             });
@@ -176,81 +173,92 @@ export function Review({
         }}
       >
         <GitBranch />
-        {commit ? "确认本地提交" : "确认写回项目"} · {t.files.length} 个文件
+        {commit
+          ? t(lang, "confirmLocalCommit")
+          : t(lang, "confirmWriteback")}{" "}
+        · {formatFilesCount(lang, tsk.files.length)}
       </button>
     </>
   );
 }
 export function Changes({
   workspace: w,
-  task: t,
+  task: tsk,
   preview,
   review,
   undo,
+  lang = "en",
 }: {
   workspace: Workspace;
   task?: Task;
   preview: (f: FileChange | ProjectFile) => void;
   review: (row: Row, commit?: boolean) => void;
   undo: (task: Task) => void;
+  lang?: Lang;
 }) {
-  const [tab, setTab] = useState("");
+  const [tab, setTab] = useState<"" | "project" | "pending" | "task">("");
   const state = w.state;
   const files = state?.files || [];
   const view =
     tab ||
     (files.length || state?.error
-      ? "原项目"
-      : t?.files.length
-        ? "本次任务"
+      ? "project"
+      : tsk?.files.length
+        ? "task"
         : w.ready.length
-          ? "待写回"
-          : "原项目");
-  const row = w.pending.find((x) => x.task.id === t?.id);
+          ? "pending"
+          : "project");
+  const row = w.pending.find((x) => x.task.id === tsk?.id);
+  const tabs: Array<["project" | "pending" | "task", string, number | string]> =
+    [
+      ["project", t(lang, "tabRepo"), state && !state.error ? files.length : "…"],
+      ["pending", t(lang, "tabPending"), w.pending.length],
+      ["task", t(lang, "tabTask"), tsk?.files.length || 0],
+    ];
   return (
     <div className="content changes">
       <div className="changeTabs">
-        {Object.entries({
-          原项目: state && !state.error ? files.length : "…",
-          待写回: w.pending.length,
-          本次任务: t?.files.length || 0,
-        }).map(([k, n]) => (
+        {tabs.map(([k, label, n]) => (
           <button
             key={k}
             className={view === k ? "active" : ""}
             onClick={() => setTab(k)}
           >
-            {k} {n}
+            {label} {n}
           </button>
         ))}
-        <button className="end" title="刷新 Git 状态" onClick={w.refresh}>
+        <button
+          className="end"
+          title={t(lang, "refreshGitTitle")}
+          onClick={w.refresh}
+        >
           <RefreshCw size={14} />
         </button>
       </div>
-      {view === "原项目" ? (
+      {view === "project" ? (
         !state ? (
-          <small>正在检查 Git…</small>
+          <small>{t(lang, "checkingGit")}</small>
         ) : state.error ? (
           <div className="alert">{state.error}</div>
         ) : files.length ? (
           <>
             <small>
               {w.candidate
-                ? "已写回，提交后可继续开发。"
-                : "请在 Git 中检查并提交已有修改，或切换只读。"}
+                ? t(lang, "writtenBackCommitNote")
+                : t(lang, "dirtyGitHelp")}
             </small>
             {w.candidate && (
               <button
                 className="apply"
                 onClick={() => review(w.candidate!, true)}
               >
-                检查并提交本次写回
+                {t(lang, "reviewAndCommitWriteback")}
               </button>
             )}
             {files.map((f) => (
               <button
                 disabled={f.protected}
-                title={f.protected ? "受保护文件，不预览" : f.name}
+                title={f.protected ? t(lang, "protectedNoPreview") : f.name}
                 key={f.name}
                 className="file"
                 onClick={() => preview(f)}
@@ -258,16 +266,16 @@ export function Changes({
                 <FileCode2 />
                 <span>{f.name}</span>
                 <small className="end">
-                  {f.staged ? "已暂存 · " : ""}
-                  {f.kind}
+                  {f.staged ? t(lang, "stagedPrefix") : ""}
+                  {fileKindLabel(lang, f.kind)}
                 </small>
               </button>
             ))}
           </>
         ) : (
-          <small className="success">原项目干净，可以开始副本开发</small>
+          <small className="success">{t(lang, "repoCleanReady")}</small>
         )
-      ) : view === "待写回" ? (
+      ) : view === "pending" ? (
         w.pending.length ? (
           w.pending.map((r) => (
             <button
@@ -278,17 +286,19 @@ export function Changes({
             >
               <span>{r.task.title}</span>
               <small className="end">
-                {w.stale(r.task) ? "旧版冲突" : "待写回"} ·{" "}
-                {r.task.files.length} 个文件
+                {w.stale(r.task)
+                  ? t(lang, "staleConflictBadge")
+                  : t(lang, "pendingBadge")}{" "}
+                · {formatFilesCount(lang, r.task.files.length)}
               </small>
             </button>
           ))
         ) : (
-          <small>当前项目没有待写回的文件</small>
+          <small>{t(lang, "noPendingInProject")}</small>
         )
-      ) : t?.files.length ? (
+      ) : tsk?.files.length ? (
         <>
-          {t.files.map((f) => (
+          {tsk.files.map((f) => (
             <button
               className="file"
               key={f.name}
@@ -297,27 +307,30 @@ export function Changes({
             >
               <FileCode2 />
               <span>{f.name}</span>
-              <small>{f.kind}</small>
+              <small>{fileKindLabel(lang, f.kind)}</small>
               <b className="end success">+{f.plus}</b>
               <b className="bad">−{f.minus}</b>
             </button>
           ))}
           {row && (
             <button className="apply" onClick={() => review(row)}>
-              查看写回详情
+              {t(lang, "reviewWritebackDetails")}
             </button>
           )}
-          {t.state === "已应用" && (
-            <button className="apply" onClick={() => undo(t)}>
-              回滚本次变更
+          {tsk.state === "已应用" && (
+            <button className="apply" onClick={() => undo(tsk)}>
+              {t(lang, "revertChanges")}
             </button>
           )}
-          {t.commit && <small>已提交 · {t.commit.slice(0, 8)}</small>}
+          {tsk.commit && (
+            <small>
+              {t(lang, "committedPrefix")}
+              {tsk.commit.slice(0, 8)}
+            </small>
+          )}
         </>
       ) : (
-        <small>
-          本次任务没有生成文件。已有修改请查看「原项目」和「待写回」。
-        </small>
+        <small>{t(lang, "noTaskFilesMsg")}</small>
       )}
     </div>
   );

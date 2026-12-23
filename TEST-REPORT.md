@@ -1,17 +1,19 @@
-# Relay Desktop 1.1.0 验收记录
+# Relay Desktop 1.2.0 Test Report
 
-Windows x64，Node.js 26.13.1，Git for Windows。测试使用独立数据目录。请勿对个人工作区运行自动化写入测试。
+Windows x64, Node.js 26.13.1, Git for Windows. Automated tests always run against isolated temporary data directories and dedicated ports — never against personal workspaces or the live database.
 
-| 检查 | 方式和范围 |
+| Check | Scope & Method |
 | --- | --- |
-| 生产构建 | npm run build，TypeScript 和 Vite 通过 |
-| 单元与集成 | npm test，32 项通过。覆盖会话、协作调度、超时、审批范围、任务切换、Git 拦截、写回与本地提交 |
-| 审批界面 | node tests/approval-ui.mjs，真实页面、服务、审批接口及模拟智能体。一次点击放行，未触发二次浏览器确认。同任务后续请求留在右侧，批量处理和本任务全权限切换通过，下一任务恢复审批 |
-| 文件变更 | node tests/workspace-ui.mjs，临时仓库、预置待验收文件。覆盖跨对话写回、差异查看、草稿保留和本地提交 |
-| Windows 主窗口 | Relay.exe --smoke，独立端口启动服务及 WebView2，检查五个模式和消息输入框。此命令关闭测试窗口后保留后台，测试结束时需退出独立服务 |
+| Production Build | `npm run build` — TypeScript check (`tsc --noEmit`) and Vite production bundle pass (0 errors) |
+| Unit & Integration | `npm test` — 48/48 passed (`tests/*.test.mjs`). Covers bilingual runtime (`en` default / `zh-CN` switch / `lang.txt`), empty initial agent list & legacy migration, add/remove/reorder agents, Web Link URL validation, API in-memory key isolation / single-model limit / redirect refusal, 5h quota summary (excluding weekly display while reserve limits check all windows), external ACP help-flag confirmation & offline stdio handshake / read-only guard, scheduling, timeouts, approval scopes, task switching, Git guards, writeback, and local commits |
+| Smart dispatch | Live UI and HTTP on a fresh temporary project. Codex, Antigravity and Ollama answered different subtasks with 7.863 seconds of overlapping branch time. A separate two-writer run produced alpha.txt and beta.txt concurrently in separate copies with 12.827 seconds of overlap. Both diffs awaited review and the original remained empty. Timing is from Relay step events, not provider compute time. |
+| Queue review | A focused Antigravity review identified whole-request blocking on busy pinned agents. Regression checks cover free branches starting immediately, FIFO wake-up, cancellation while waiting and English mode aliases. |
+| Approval UI | `node tests/approval-ui.mjs` — real UI, server, approval API, and mocked agent transport on isolated port `32757` (explicitly adds `codex` first on empty fresh DB); verifies one-click approval, no native prompts, right-panel follow-up requests, batch approvals, task full-access escalation, and next-task reset |
+| Workspace, i18n & Agents UI | `node tests/workspace-ui.mjs` — temporary Git repo and pending review task on isolated port `32751`; verifies no-parens work modes, cross-chat writeback, diff preview, dirty-repo draft protection, local scoped commit, live `English` / `简体中文` switching in Settings, and **Manage Agents** modal (`Account / Local`, `API`, `Web Link` tabs) |
+| Portable Packages | `npm run package:win` -> `Relay-1.2.0-win-x64.zip` (extracted smoke test via `Relay.exe --smoke` on port `32761`, verifying `/state`, `addAgent`, `lang`, and clean `quitIdle`), `npm run package:mac` -> `Relay-1.2.0-macos.zip` (verified `Start.command` / `Stop.command` LF endings, `0o100755` mode, and bundled modules/docs), clean `Relay-1.2.0-source.zip`, and `SHA256SUMS.txt` |
 
-以上测试不代表第三方 CLI 允许所有操作。已经运行的 CLI 仍受它启动时的沙箱限制。真实 CLI 的额度、审核和权限取决于当前登录、订阅和版本。浏览器测试需要安装 Playwright Chromium。
+Live third-party CLI logins/versions for the five newly added ACP channels (`claude-agent-acp`, `cursor-agent`, `gemini`, `opencode`, `copilot`), browser-opened web assistants, and macOS native hardware compatibility have not yet been tested on real accounts/hardware. Passing automated tests does not grant third-party CLIs permissions beyond their active login, subscription, and launch sandbox. Browser UI checks require Playwright Chromium.
 
-## 复测
+## Re-running Verification
 
-在新的 Windows 项目目录运行 npm ci 和 npm run build，再运行 npm test、node tests/approval-ui.mjs 和 node tests/workspace-ui.mjs。桌面构建见 README。tests/browser.mjs、tests/harness.mjs 包含真实模型请求，需提前确认服务、账户和用量。
+In a fresh writable directory on Windows, run `npm ci` and `npm run build`, then execute `npm test`, `node tests/approval-ui.mjs`, and `node tests/workspace-ui.mjs`. See [README.md](README.md) for macOS/Windows startup and packaging steps. The opt-in `node tests/dispatch-live.mjs` check uses Codex, Antigravity and Ollama. It consumes quota. `tests/browser.mjs` and `tests/harness.mjs` invoke real local/cloud models and require active services and accounts.

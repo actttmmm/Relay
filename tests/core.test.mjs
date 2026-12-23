@@ -5,7 +5,12 @@ import path from "node:path";
 import { Adapter, validate } from "../adapters.mjs";
 import { plan, extend } from "../schedule.mjs";
 import { snapshot, repo, git, changes, apply, data } from "../workspace.mjs";
-test("缺失 CLI 仅标为不可用", async () => {
+test("缺失 CLI 仅标为不可用", async (t) => {
+  const old = process.env.PATH;
+  process.env.PATH = process.cwd();
+  t.after(() => {
+    process.env.PATH = old;
+  });
   let a = new Adapter("relay-does-not-exist");
   await a.detect();
   assert.equal(a.get_status().ok, false);
@@ -82,7 +87,7 @@ test("独立 Git 副本，未提交拦截、差异、回滚与并发编辑保护
     work = path.join(data, "test", crypto.randomUUID()),
     f = path.join(root, "demo.txt");
   fs.writeFileSync(f, "original\n");
-  assert.throws(() => snapshot(root, work, true), /未提交/);
+  assert.throws(() => snapshot(root, work, true), /uncommitted/i);
   git(root, "add", ".");
   git(
     root,
@@ -103,7 +108,7 @@ test("独立 Git 副本，未提交拦截、差异、回滚与并发编辑保护
   apply(root, files, false);
   assert.equal(fs.readFileSync(f, "utf8"), "updated\n");
   fs.writeFileSync(f, "manual");
-  assert.throws(() => apply(root, files, true), /已变化/);
+  assert.throws(() => apply(root, files, true), /changed/i);
   fs.writeFileSync(f, "updated\n");
   apply(root, files, true);
   assert.equal(fs.readFileSync(f, "utf8"), "original\n");

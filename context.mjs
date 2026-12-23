@@ -1,3 +1,5 @@
+import { t, authorName } from "./i18n.mjs";
+
 // Local history estimates are separate from provider-reported token usage.
 export function estimate(text) {
   let n = 0;
@@ -17,7 +19,7 @@ function excerpt(text, n) {
 const lines = (messages) =>
   messages
     .filter((x) => x.text?.trim() && !x.error)
-    .map((x) => x.author + " · " + x.text.trim());
+    .map((x) => authorName(x.author) + " · " + x.text.trim());
 export function history(c, end = c.messages.length) {
   return [
     c.context?.summary,
@@ -61,7 +63,7 @@ export function compact(c, settings, reason = "", end = c.messages.length) {
     through: end,
     at: Date.now(),
     count: (prev.count || 0) + 1,
-    reason: reason || "历史达到阈值",
+    reason: reason || t("compactAutoReason"),
   };
   c.sessions = {};
   c.meters = {};
@@ -78,8 +80,9 @@ export function fitPrompt(instructions, request, sections, local, window = 0) {
     ceiling - Buffer.byteLength(instructions + "\n\n" + request);
   if (remaining < 0)
     throw Error(
-      (local ? "本地模型" : "当前任务") +
-        "的需求与附件过长，请分段发送或减少附件。当前需求未截断、未发送。",
+      t("promptTooLong", {
+        scope: local ? t("scopeLocalModel") : t("scopeCurrentTask"),
+      }),
     );
   const active = sections.filter(([, v]) => v);
   let left = remaining,
@@ -87,7 +90,7 @@ export function fitPrompt(instructions, request, sections, local, window = 0) {
   const background = active
     .map(([name, text], i) => {
       const room = Math.floor(left / (active.length - i));
-      const label = name + "（仅供参考）\n";
+      const label = name + t("referenceOnlySuffix");
       let body = text;
       if (Buffer.byteLength(label + body + "\n") > room) {
         shortened = true;

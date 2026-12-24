@@ -35,7 +35,7 @@ export async function readCodexInfo(exe) {
     limits = false,
     page = 10;
   write("initialize", 1, {
-    clientInfo: { name: "relay", title: "Relay", version: "1.2.0" },
+    clientInfo: { name: "relay", title: "Relay", version: "1.3.0" },
   });
   try {
     for await (const line of createInterface({ input: child.stdout })) {

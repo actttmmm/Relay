@@ -332,7 +332,7 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
   await flush();
   for (const mode of ["自动调度", "多模型", "auto", "multi"]) {
     const start = calls.length;
-    await send(mode, "创建 ledger.js；创建 view.js");
+    await send(mode, "创建 ledger.js；创建 view.js", { routing: "rules" });
     const pair = calls.slice(start);
     assert.equal(pair.length, 2);
     assert.ok(pair.every((x) => x.o.write));
@@ -368,6 +368,77 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
     }
     assert.equal((await chat()).activeIds.length, 0);
   }
+  const configured = {
+    ...(await api()).settings,
+    planner: "codex",
+    workers: ["local", "deepseek"],
+  };
+  await action("settings", { settings: configured });
+  await assert.rejects(
+    action("settings", { settings: { ...configured, planner: "local" } }),
+  );
+  const routeStart = calls.length;
+  await send("auto", "original-planner-only", {
+    write: false,
+    files: [
+      {
+        type: "text/plain",
+        name: "private.txt",
+        data: Buffer.from("not-in-worker").toString("base64"),
+      },
+    ],
+  });
+  assert.equal(calls.length, routeStart + 1);
+  const lead = calls.at(-1);
+  assert.equal(lead.agent, "codex");
+  assert.equal(lead.o.write, false);
+  assert.match(lead.o.prompt, /not-in-worker/);
+  lead.finish(
+    JSON.stringify({
+      decision: "reasoning result",
+      tasks: [
+        { type: "text", task: "alpha" },
+        { type: "text", task: "beta" },
+      ],
+    }),
+  );
+  await flush();
+  const pair = calls.slice(routeStart + 1);
+  assert.deepEqual(
+    pair.map((x) => x.agent),
+    ["local", "deepseek"],
+  );
+  assert.notEqual(pair[0].o.cwd, pair[1].o.cwd);
+  assert.ok(
+    pair.every(
+      (x) =>
+        !x.o.write &&
+        !x.o.full &&
+        !/original-planner-only|not-in-worker|busy.js/.test(x.o.prompt),
+    ),
+  );
+  assert.ok(pair[0].o.prompt.endsWith("alpha"));
+  assert.ok(pair[1].o.prompt.endsWith("beta"));
+  pair.forEach((x) => x.finish());
+  await flush();
+  assert.equal((await chat()).tasks[0].state, "已完成");
+  assert.equal((await chat()).messages.at(-3).text, "reasoning result");
+  const canceled = await send("auto", "cancel me", { write: false });
+  await action("stop", canceled);
+  await flush();
+  assert.equal((await chat()).tasks[0].state, "已停止");
+  await send("auto", "unsafe", { write: false });
+  calls
+    .at(-1)
+    .finish(
+      JSON.stringify({
+        decision: "bad",
+        tasks: [{ type: "edit", task: "change" }],
+      }),
+    );
+  await flush();
+  assert.equal((await chat()).tasks[0].state, "失败");
+  assert.equal(calls.length, routeStart + 5);
   const review = await send("交叉复核", "复核");
   await action("pause", review);
   calls.at(-1).finish();

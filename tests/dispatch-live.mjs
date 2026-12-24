@@ -39,13 +39,17 @@ try {
   await page.goto(base);
   await page.locator("[data-relay-mode]").selectOption("自动调度");
   assert.equal(await page.locator("[data-routing]").inputValue(), "smart");
+  await page.locator('button[title="选择模型"]').first().click();
+  await page.locator("[data-planner]").selectOption("codex");
+  await page.getByRole("button", { name: "保存设置", exact: true }).click();
+  assert.equal((await api()).settings.planner, "codex");
   const box = page.locator(".composer textarea");
   await box.fill(
-    "仅用一句中文回答，不调用工具：\n1. 分析并发队列丢失任务的一种原因\n2. 设计前端按钮的无障碍提示\n3. 翻译 hello world 为中文",
+    "为队列重试设计一种避免重复扣库存的方案并解释选择依据，再用这个结论分别产出两份独立的简短成品，一份是用户看得到的中文状态提示，另一份是英文测试验收清单。全程不用工具、不读写文件。",
   );
   await box.press("Enter");
   let task, chat;
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 500; i++) {
     await wait(500);
     const s = await api();
     chat = s.chats[0];
@@ -76,12 +80,22 @@ try {
   );
   assert.equal(task.state, "已完成");
   assert.deepEqual(new Set(task.steps.map((s) => s.agent)), new Set(ids));
+  assert.equal(task.steps[0].kind, "planner");
+  const workers = task.steps.slice(1);
+  assert.equal(workers.length, 2);
+  assert.ok(
+    workers.every(
+      (s) => s.start >= task.steps[0].end && s.assignment && s.delegated,
+    ),
+  );
   const overlap =
-    Math.min(...task.steps.map((s) => s.end)) -
-    Math.max(...task.steps.map((s) => s.start));
+    Math.min(...workers.map((s) => s.end)) -
+    Math.max(...workers.map((s) => s.start));
   assert.ok(overlap > 0);
   console.log("overlap ms", overlap);
   await page.locator(".stepScope small").first().waitFor({ timeout: 5000 });
+  await page.locator(".assignmentRow").first().waitFor();
+  await page.locator(".assignmentRow").first().scrollIntoViewIfNeeded();
   await page.screenshot({
     path: path.join(process.env.RELAY_DATA, "dispatch.png"),
   });

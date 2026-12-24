@@ -29,14 +29,14 @@ The five additional ACP adapters passed offline stdio protocol tests; real CLI v
 ## macOS Quick Start
 
 1. Install Node.js 26.13.1+ for your architecture and Git. Confirm `node -v` and `git --version` work in Terminal.
-2. Extract `Relay-1.2.0-macos.zip` and double-click `Start.command` (or run `zsh Start.command` inside the extracted folder). Relay opens in your default browser; keep the Terminal window open while running. If you use nvm, launch from a terminal with the desired Node version active.
+2. Extract `Relay-1.3.0-macos.zip` and double-click `Start.command` (or run `zsh Start.command` inside the extracted folder). Relay opens in your default browser; keep the Terminal window open while running. If you use nvm, launch from a terminal with the desired Node version active.
 3. Install any CLIs you need and ensure they are on `PATH`. The macOS archive includes prebuilt web assets and the diff bundle; Node.js, Git, and chosen agent CLIs must be installed separately. Data is stored in `~/Library/Application Support/Relay/Data`. Run `zsh Stop.command` when idle to exit safely.
 4. From source, run `npm ci`, `npm start`, and `npm stop`. Run `npm run package:mac` to build the macOS browser ZIP. Currently unsigned and unnotarized with no native `.app` bundle. The repo includes a manually triggered Windows/macOS test workflow (`.github/workflows/platforms.yml`) that does not auto-publish.
 
 ## Windows Quick Start
 
 1. Install **Git for Windows**. Windows 10/11 x64 requires **.NET Framework 4.8** and the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-2. Extract the full `Relay-1.2.0-win-x64.zip` archive into a writable directory and double-click **Relay.exe**. The portable build bundles a Node.js runtime. Closing the window keeps tasks running in the background; double-click the tray icon to restore, or right-click **Quit Relay** when idle. The executable is unsigned.
+2. Extract the full `Relay-1.3.0-win-x64.zip` archive into a writable directory and double-click **Relay.exe**. The portable build bundles a Node.js runtime. Closing the window keeps tasks running in the background; double-click the tray icon to restore, or right-click **Quit Relay** when idle. The executable is unsigned.
 3. Configure the agents you want to use via **Add / Manage**. Installed `codex` and `agy` binaries should be discoverable via `PATH`. Optionally install Node.js 26.13.1+ and run **Install-Agents.cmd** to install standalone Codex CLI and DeepSeek Harness packages from the lockfile, then sign in through each official CLI. Antigravity must be installed separately. Start the local Ollama service before using local models. Unconfigured agents appear as offline.
 4. For your first run, open an empty project, pick an online agent, and send a read-only question. Enable write permissions only on trusted projects. **Full access for task** immediately allows the current and subsequent requests in development steps, which may access the network and edit files outside the copy; existing CLI sandboxes still apply, and the next task resets back to approval mode. Clicking **Allow once** in the approval modal takes effect immediately, and follow-up requests for the same task remain visible on the right. Writeback and Git commit are authorized separately.
 
@@ -50,19 +50,16 @@ Portable Windows builds store data in `%LOCALAPPDATA%\Relay\Data`; Windows sourc
 - The Model Board summary displays **5h · X% left** (five-hour window only; weekly limits are excluded from the summary, or shows unknown when unavailable). Antigravity matches the selected model's group, or the lowest five-hour value across groups on default. Click any row to expand all quota windows and reset times. Quota reserve limits block new Relay calls across all windows (default off; configurable for Codex and Antigravity). When enabled, stale (>10 min), missing, or at-reserve snapshots pause new calls until refreshed or adjusted. Single requests and external usage can still dip below the reserve line. DeepSeek currently has no official quota snapshot.
 - **Pending Approvals** on the right supports per-item and batch decisions; click **Open** to inspect details. Each task pops up the modal once per tab when approvals first arrive, and collapses back to the right panel or top indicator. Batch actions only apply to requests listed at that moment. Task progress counts actual tool requests received and manual approval decisions (batch counts as one). Selecting a historical task updates file diffs and terminal logs.
 
-## Smart split
+## Plan and delegate
 
-Auto-Dispatch and Multi-Model default to smart splitting. Write independent work on separate lines or separate it with semicolons. A heading ending in a colon applies to every item. Try this in read-only Auto-Dispatch.
+Select **Auto-Dispatch → Plan & delegate**. Open the planner button under the message or Settings to choose a planner and worker pool. One example is Codex for planning with Ollama and DeepSeek Harness for execution. Choose supported lightweight models from the model list and adjust effort on the board. Automatic planning favors Codex and considers availability, load and quota. An unavailable pinned planner stops dispatch. An explicit worker pool is a strict allowlist.
 
-```text
-Use one sentence per item:
-1. Analyze a concurrency bug in a queue
-2. Design an accessible UI button
-3. Translate hello world to Chinese
-```
+Try “Design an idempotency strategy for duplicate form submissions, then draft a user message in Chinese and two acceptance criteria in English.” The planner resolves the difficult decisions. Expand the worker rows under its answer to see who got each assignment. Workers receive self-contained instructions. Relay does not append the original conversation, memory or attachments to them. Instructions can include details the planner extracted. Repository work uses separate copies. Text-only branches start in empty directories. CLI isolation still depends on the CLI.
 
-- Local rules favor Codex for difficult code, Antigravity for UI, DeepSeek for tests and docs, and Ollama for short text. These are heuristic preferences. Routing checks capabilities, availability, reserve settings and load. Within 10 percentage points of a reserve on a fresh snapshot, another idle channel takes priority.
-- Each worker gets its assignment, shared instructions and normal context. History, memory and text attachments may be shared. Each call uses quota. Save mode groups short local work when it fits and skips the optional second opinion on complex tasks. Planning uses no paid API.
+- Short translations, rewrites and summaries can go directly to Ollama. The planner can answer reasoning-only questions directly. Planning uses CLI quota. No separate planning API is required. Local handles short text first and DeepSeek Flash is preferred for other routine work. Quota saver batches short local work when it fits. Channels use your selected model or CLI default. Cost and speed depend on actual providers and workloads.
+- In copy-on-write mode, request small new root-level txt, md, csv or json files by name, e.g. “Create separate plain text drafts for notice.txt and cases.md.” A text model supplies the body. Relay generates a diff for approval. One worker per draft. Use development CLIs for existing files, subdirectories and tools. Automatic pools can reuse the planner for missing tools. A sole available CLI executes directly.
+- A plan can contain up to 12 independent deliverables. Dependent work and edits to one file should stay together. Invalid plans or allocation failures stop without automatic retries. Check for missed dependencies. Assigned branches waiting for a busy worker expire after one hour. Unsent prompts stay in the existing queue. Each call has its own usage record.
+- Explicit mentions, images, full access, Rules, Single Route and Force Parallel use direct routing without a planning call. These routes can include normal context and attachments. The worker pool applies to planned assignments. Rule-based mode splits lists or semicolon-separated items.
 - Multi-Model follows sidebar order. Pin each branch with a mention, e.g. `@Codex create a.txt; @Antigravity create b.txt`. When a pinned agent is busy, idle branches start immediately and the busy branch waits its turn. Single Route keeps a request together. Force Parallel adds independent reviewers for unsplit work. @all requests broadcast. Images, full access and detected sequential instructions keep a single writer. Choose Single Route or Cross-Review for implicit dependencies.
 - In copy-on-write mode each worker can edit its own copy. Inspect per-branch assignments in Task Progress. Identical changes are deduplicated. Divergent edits to the same path, case aliases, file/directory collisions and failed writers block batch writeback. Workers cannot see sibling edits. Review and test the combined result. Enabling full access mid-task affects all supported development branches in that task.
 
@@ -81,7 +78,7 @@ Use one sentence per item:
 - **Multi-Model** splits independent items in one message and accepts multiple concurrent sends. An agent runs one branch at a time. Queues are reconsidered when a worker finishes.
 - **Cross-Review** — Automatically enables copy-on-write dev. Selected planner designs the plan, the next coding agent implements, and the planner reviews. Iterates until `PASS`, stop, failure, or duplicate copy state, then attempts tests and outputs a report.
 - **Group Chat** — Without `@` (or with `@all` / `@全部`), dispatches simultaneously to all eligible members (requires at least two). Mention `@Codex`, `@Antigravity`, `@DeepSeek`, `@Local Model`, or any added ACP agent to target specific members. Single Model with `@all` switches back to Group Chat. Only the primary member writes; images require Codex first.
-- **Auto-Dispatch** — Picks agents using coding keywords, prompt length, preference, save mode, availability, and available quota. May send to cloud providers. **For local-only material, use a separate project with Single Model → Local Model and do not share summaries with cloud agents.**
+- **Auto-Dispatch** — Defaults to Plan & delegate with optional local rule-based routing. May send to cloud providers. **For local-only material, use a separate project with Single Model → Local Model and do not share summaries with cloud agents.**
 
 ## Context & Timeouts
 

@@ -55,6 +55,7 @@ for (const file of [
   "i18n.mjs",
   "platform.mjs",
   "protocol.mjs",
+  "planner.mjs",
   "parallel.mjs",
   "routing.mjs",
   "schedule.mjs",

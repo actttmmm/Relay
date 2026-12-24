@@ -19,9 +19,33 @@ export function releaseReadyBranches(jobs) {
     }
 }
 
+// Waiting for a model slot is separate from waiting for user approval.
+export function waitForSlot(job, step) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (job.waiting.delete(step)) {
+        step.error = t("slotTimeout");
+        step.state = "失败";
+        step.end = Date.now();
+        resolve(false);
+      }
+    }, 60 * 60000);
+    timer.unref();
+    job.waiting.set(step, () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
 // Freeze every copy before starting the first worker. Never clone live edits.
 export async function executeBranches(steps, cwd, perform) {
   const dirs = steps.map((_, i) => {
+    if (steps[i].textOnly) {
+      const empty = path.join(path.dirname(cwd), "text-" + i);
+      fs.mkdirSync(empty);
+      return empty;
+    }
     if (!i) return cwd;
     const dest = path.join(path.dirname(cwd), "branch-" + i);
     fs.cpSync(cwd, dest, { recursive: true, errorOnExist: true, force: false });

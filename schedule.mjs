@@ -50,7 +50,7 @@ export function normalizeAgentOrder(order, enabled = legacy) {
     ...new Set([...(Array.isArray(order) ? order : []), ...enabled]),
   ].filter((k) => enabled.includes(k));
 }
-function mentions(text) {
+export function mentions(text) {
   const aliases = Object.entries(catalog).flatMap(([id, spec]) =>
     [id, spec.name, ...(spec.aliases || [])].map((label) => [
       label.toLowerCase(),

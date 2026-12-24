@@ -14,8 +14,8 @@ using Microsoft.Web.WebView2.WinForms;
 [assembly: AssemblyTitle("Relay")]
 [assembly: AssemblyProduct("Relay")]
 [assembly: AssemblyDescription("Relay Desktop")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 sealed class RelayWindow : Form {
     static readonly string home=AppDomain.CurrentDomain.BaseDirectory;
@@ -101,7 +101,7 @@ sealed class RelayWindow : Form {
     async Task<bool> Connected(){
         try{
             var r=await client.GetAsync(new Uri(origin,"desktop"));
-            if(r.IsSuccessStatusCode && await r.Content.ReadAsStringAsync()=="Relay-Windows-1.2.0"+(packaged?"-portable":""))return true;
+            if(r.IsSuccessStatusCode && await r.Content.ReadAsStringAsync()=="Relay-Windows-1.3.0"+(packaged?"-portable":""))return true;
             throw new Exception(zh?"端口被其他服务或旧版 Relay 占用，请先退出旧版。":"Port "+port+" is in use by another service or an older Relay build. Exit it first.");
         }catch(HttpRequestException){return false;}catch(TaskCanceledException){return false;}
     }

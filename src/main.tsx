@@ -465,7 +465,10 @@ function App() {
     }
     if (!target) return manage();
     const message = {
-      parallel: routing === "smart" ? undefined : routing === "parallel",
+      routing,
+      parallel: ["smart", "rules"].includes(routing)
+        ? undefined
+        : routing === "parallel",
       text: retry || text,
       files: retry ? [] : files,
       mode,
@@ -574,6 +577,67 @@ function App() {
     );
   }
   const codexInfo = d.status.codex;
+  const plannedMode =
+    mode === "自动调度" &&
+    routing === "smart" &&
+    !danger &&
+    !files.some((f) => f.type?.startsWith("image/"));
+  const planControls = ["settings", "models"].includes(dialog) && (
+    <section className="dispatchSetup">
+      <label>
+        {t(lang, "planner")}
+        <select
+          data-planner
+          value={form.planner || ""}
+          onChange={(e) => edit({ ...form, planner: e.target.value })}
+        >
+          <option value="">{t(lang, "defaultPlanner")}</option>
+          {group.filter(writable).map((k) => (
+            <option key={k} value={k}>
+              {agentLabel(lang, k, d.names)}
+              {form.models[k] ? " · " + form.models[k] : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="line">
+        <b>{t(lang, "workerPool")}</b>
+        <button
+          type="button"
+          className="end"
+          onClick={() => edit({ ...form, workers: undefined })}
+        >
+          {!form.workers && <Check />}
+          {t(lang, "allWorkers")}
+        </button>
+      </div>
+      <div className="workerList">
+        {group.map((k) => {
+          const chosen: string[] = form.workers ?? group;
+          return (
+            <label key={k}>
+              <input
+                type="checkbox"
+                data-worker={k}
+                disabled={k === form.planner}
+                checked={k !== form.planner && chosen.includes(k)}
+                onChange={(e) =>
+                  edit({
+                    ...form,
+                    workers: e.target.checked
+                      ? [...chosen, k]
+                      : chosen.filter((v) => v !== k),
+                  })
+                }
+              />
+              {agentShortLabel(lang, k, d.names)}
+            </label>
+          );
+        })}
+      </div>
+      <small>{t(lang, "workerHelp")}</small>
+    </section>
+  );
   const limits = (
     <>
       {codexInfo && (
@@ -1220,6 +1284,25 @@ function App() {
                   {m.files?.map((v: string) => (
                     <small key={v}>📎 {v}</small>
                   ))}
+                  {m.kind === "planner" &&
+                    c.tasks
+                      .find((v: any) => v.id === m.task)
+                      ?.steps.slice(1)
+                      .map((s: any) => (
+                        <details className="assignmentRow" key={s.agent}>
+                          <summary>
+                            <Avatar a={s.agent} size={18} lang={lang} />
+                            <b>{agentShortLabel(lang, s.agent, d.names)}</b>
+                            <span>
+                              {s.draft || routeLabel(lang, s.kind, s.write)}
+                            </span>
+                            <small className="end">
+                              {stateLabel(lang, s.state)}
+                            </small>
+                          </summary>
+                          <div>{s.assignment}</div>
+                        </details>
+                      ))}
                   {m.stage && (
                     <details>
                       <summary>{t(lang, "execLog")}</summary>
@@ -1290,7 +1373,10 @@ function App() {
             <div className="controls" key={v.id}>
               <LoaderCircle className="spin" />
               <span title={v.title}>{v.title}</span>
-              {v.parallel ? t(lang, "parallelPrefix") : ""}
+              {v.parallel &&
+              v.steps.filter((s: any) => s.kind !== "planner").length > 1
+                ? t(lang, "parallelPrefix")
+                : ""}
               {v.steps
                 .filter(
                   (s: any) => s.state === "执行中" || s.state === "等待审批",
@@ -1384,7 +1470,17 @@ function App() {
             </section>
           )}
           {modeHint(lang, mode) && (
-            <small className="modeHint">{modeHint(lang, mode)}</small>
+            <small className="modeHint">
+              {mode !== "自动调度"
+                ? modeHint(lang, mode)
+                : plannedMode
+                  ? t(lang, "planHint")
+                  : routing === "smart"
+                    ? t(lang, "bypassHint")
+                    : routing === "rules"
+                      ? t(lang, "rulesHint")
+                      : t(lang, "autoParallelTooltip")}
+            </small>
           )}
           {historicalBlock ? (
             <small className="success">
@@ -1495,6 +1591,7 @@ function App() {
                   value={mode}
                   onChange={(e) => {
                     choose(e.target.value);
+                    setRouting("smart");
                     if (e.target.value === "单模型" && !writable(target))
                       allow(false);
                     if (e.target.value === "交叉复核") {
@@ -1514,11 +1611,23 @@ function App() {
                 <select
                   data-routing
                   value={routing}
-                  title={t(lang, "autoParallelTooltip")}
+                  title={
+                    plannedMode
+                      ? t(lang, "planHint")
+                      : t(lang, "autoParallelTooltip")
+                  }
                   aria-label={t(lang, "autoParallelTooltip")}
                   onChange={(e) => setRouting(e.target.value)}
                 >
-                  <option value="smart">{t(lang, "smartRoute")}</option>
+                  <option value="smart">
+                    {t(
+                      lang,
+                      mode === "自动调度" ? "plannedRoute" : "smartRoute",
+                    )}
+                  </option>
+                  {mode === "自动调度" && (
+                    <option value="rules">{t(lang, "rulesRoute")}</option>
+                  )}
                   <option value="single">{t(lang, "singleRoute")}</option>
                   <option value="parallel">{t(lang, "parallelSplit")}</option>
                 </select>
@@ -1531,11 +1640,23 @@ function App() {
                   show("models");
                 }}
               >
-                <Avatar a={target} size={18} lang={lang} />
+                {plannedMode && !d.settings.planner ? (
+                  <Layers />
+                ) : (
+                  <Avatar
+                    a={plannedMode ? d.settings.planner : target}
+                    size={18}
+                    lang={lang}
+                  />
+                )}
                 <span>
-                  {d.settings.models[target] ||
-                    agentLabel(lang, target, d.names) ||
-                    t(lang, "addAgentBtn")}
+                  {plannedMode
+                    ? d.settings.planner
+                      ? agentLabel(lang, d.settings.planner, d.names)
+                      : t(lang, "planner")
+                    : d.settings.models[target] ||
+                      agentLabel(lang, target, d.names) ||
+                      t(lang, "addAgentBtn")}
                 </span>
                 <ChevronDown />
               </button>
@@ -1764,7 +1885,9 @@ function App() {
                                   ? t(lang, "fullAllowedBadge") + " · "
                                   : ""}
                                 {tActiveTask.parallel &&
-                                  tActiveTask.steps.length > 1 &&
+                                  tActiveTask.steps.filter(
+                                    (s: any) => s.kind !== "planner",
+                                  ).length > 1 &&
                                   t(lang, "parallelPrefix")}
                                 {stateLabel(lang, tActiveTask.state)}
                               </small>
@@ -1801,12 +1924,17 @@ function App() {
                                 )}
                                 <span
                                   className="stepScope"
-                                  title={s.assignment || s.warning || s.effort}
+                                  title={
+                                    s.assignment ||
+                                    s.scope ||
+                                    s.warning ||
+                                    s.effort
+                                  }
                                 >
                                   {s.kind
                                     ? routeLabel(lang, s.kind, s.write)
                                     : stepLabel(lang, s.title)}
-                                  {s.assignment && (
+                                  {(s.scope || s.assignment) && (
                                     <small>{s.scope || s.assignment}</small>
                                   )}
                                   {s.warning ? " ⚠" : ""}
@@ -2214,7 +2342,7 @@ function App() {
                           aim(k);
                           if (d.status[k]?.capabilities?.manual)
                             choose("单模型");
-                          if (!writable(k)) allow(false);
+                          if (!writable(k) && mode === "单模型") allow(false);
                         }}
                       >
                         <Avatar a={k} size={22} lang={lang} />
@@ -2223,7 +2351,7 @@ function App() {
                       </button>
                       {modelSelect(k, form, (v) => {
                         aim(k);
-                        if (!writable(k)) allow(false);
+                        if (!writable(k) && mode === "单模型") allow(false);
                         edit(selectModel(form, k, v));
                       })}
                       <Effort
@@ -2235,6 +2363,7 @@ function App() {
                       />
                     </div>
                   ))}
+                  {mode === "自动调度" && planControls}
                   {limits}
                   <small>{t(lang, "modelDialogHint")}</small>
                 </>
@@ -2297,6 +2426,7 @@ function App() {
                       </small>
                     </div>
                   ))}
+                  {planControls}
                   <label>
                     {t(lang, "autoDispatchPrefer")}
                     <select

@@ -39,12 +39,12 @@ if($LASTEXITCODE){throw 'Desktop compilation failed'}
 Copy-Item "$lib/Microsoft.Web.WebView2.Core.dll","$lib/Microsoft.Web.WebView2.WinForms.dll","$sdk/runtimes/win-x64/native/WebView2Loader.dll","desktop/Install-Agents.cmd","LICENSE","README.md","README.zh-CN.md","ARCHITECTURE.md","ARCHITECTURE.zh-CN.md","TEST-REPORT.md" $app
 Copy-Item "$cache/node-license.txt","$sdk/LICENSE.txt","$sdk/NOTICE.txt" $licenses
 Copy-Item package.json,package-lock.json $tools
-Copy-Item $node,activity.mjs,adapters.mjs,approvals.mjs,catalog.mjs,codex-info.mjs,context.mjs,extensions.mjs,i18n.mjs,platform.mjs,protocol.mjs,parallel.mjs,routing.mjs,schedule.mjs,server.mjs,start.mjs,stop.mjs,workspace.mjs,dsh-acp.yml,dsh-account.yml $res
+Copy-Item $node,activity.mjs,adapters.mjs,approvals.mjs,catalog.mjs,codex-info.mjs,context.mjs,extensions.mjs,i18n.mjs,platform.mjs,protocol.mjs,planner.mjs,parallel.mjs,routing.mjs,schedule.mjs,server.mjs,start.mjs,stop.mjs,workspace.mjs,dsh-acp.yml,dsh-account.yml $res
 Copy-Item node_modules/diff $modules -Recurse
 node desktop/portable.mjs "$res/dist"
 if($LASTEXITCODE){throw 'Portable UI build failed'}
 Copy-Item "$res/dist/third-party-licenses.md" $licenses
-$zip="$base/Relay-1.2.0-win-x64.zip"
+$zip="$base/Relay-1.3.0-win-x64.zip"
 Compress-Archive -LiteralPath $app.FullName -DestinationPath $zip -Force
 Remove-Item -LiteralPath $build -Recurse -Force
 Write-Output $zip

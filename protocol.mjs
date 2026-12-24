@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { t } from "./i18n.mjs";
 
 const pretty = (x) => (typeof x === "string" ? x : JSON.stringify(x, null, 2));
-const clientInfo = { name: "relay", version: "1.2.0", title: "Relay" };
+const clientInfo = { name: "relay", version: "1.3.0", title: "Relay" };
 function rpc(exe, args, opts, run, notify, request, emit) {
   const child = (run.child = spawn(exe, args, {
     windowsHide: process.env.RELAY_HIDDEN_HOST !== "1",

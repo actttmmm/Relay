@@ -21,6 +21,22 @@ export function localeOf(lang = currentLang) {
 
 const dict = {
   en: {
+    invalidPlan:
+      "Invalid plan or file draft. Execution stopped. Check the task scope or switch to rule-based routing.",
+    plannerOffline:
+      "Planner unavailable. Check the configured planner, login and quota or select Rules.",
+    noWorker:
+      "No eligible worker for this plan. Check worker selections, tools and quota.",
+    slotTimeout:
+      "The assigned agent was busy for an hour. No alternative model was called.",
+    textWorker:
+      "Use only the supplied text. Do not use tools or inspect files.",
+    draftOnly:
+      "Return only the file body for {name}. No fences, explanation, tools or file operations.",
+    existingDraft:
+      "Cannot propose a new file over an existing path. Review {name}.",
+    missingWork: "The editing worker returned no file changes.",
+    planningNow: "Planning and solving the difficult parts…",
     listSep: ", ",
     etcSuffix: ", etc.",
     defaultProject: "Default Project",
@@ -280,6 +296,18 @@ const dict = {
     cannotHandoffToAgent: "Cannot hand off to this agent",
   },
   "zh-CN": {
+    invalidPlan:
+      "计划格式、操作范围或文件草稿不符合要求，已停止。可检查任务要求或切换规则分工。",
+    plannerOffline:
+      "规划模型不可用，请检查设置、登录和剩余额度，或切换规则分工。",
+    noWorker: "没有适合该计划的执行者，请检查执行池、工具能力与额度。",
+    slotTimeout: "等待指定执行者已满一小时，已停止该分支，没有改用其他模型。",
+    textWorker: "仅使用分工中的文字，不使用工具，不查看文件。",
+    draftOnly:
+      "仅返回 {name} 文件正文，不要代码围栏、解释、工具调用或文件操作。",
+    existingDraft: "新文件路径已存在，不能覆盖，请检查 {name}。",
+    missingWork: "开发分支没有返回文件变更。",
+    planningNow: "正在规划并处理高难度问题…",
     listSep: "，",
     etcSuffix: " 等",
     defaultProject: "默认项目",
@@ -535,6 +563,9 @@ export function authorName(author, lang = currentLang) {
 }
 
 const stepTitlesEn = {
+  规划与推理: "Planning and reasoning",
+  分工执行: "Worker",
+  轻量执行: "Local execution",
   独立执行: "Single Run",
   制定方案: "Plan",
   执行开发: "Implement",

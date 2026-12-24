@@ -107,6 +107,20 @@ const dict = {
     autoParallelTooltip:
       "Smart splits independent tasks. Parallel adds reviewers for a single task. Each agent uses quota.",
     smartRoute: "Smart split",
+    plannedRoute: "Plan & delegate",
+    rulesRoute: "Rule-based",
+    planner: "Planner",
+    defaultPlanner: "Auto · Codex first",
+    workerPool: "Execution pool",
+    workerHelp:
+      "Choose lightweight models in the model list. Local handles short text and new file drafts. The planner solves hard problems and can cover missing tools in automatic mode. Each call uses its own quota.",
+    allWorkers: "Automatic",
+    planHint:
+      "A read-only planner solves hard parts and delegates independent work in parallel. Simple text may go straight to Ollama. Each call uses quota.",
+    rulesHint:
+      "Rules split lists and semicolon-separated tasks locally. Each agent uses quota.",
+    bypassHint:
+      "Full access or images use direct routing without a planning call.",
     parallelSplit: "Force parallel",
     singleRoute: "Single Route",
     selectModelTitle: "Select Model",
@@ -233,7 +247,7 @@ const dict = {
     layoutSettingsBtn: "Layout",
     language: "Language",
     connectionsAndModels: "Connections & Models",
-    autoDispatchPrefer: "Auto-Dispatch preference",
+    autoDispatchPrefer: "Preferred CLI for routine work",
     quotaAndContext: "Quotas & Context",
     autoCompactTokens: "Auto-compact threshold · tokens",
     defaultThresholdLabel: "Default · {val}",
@@ -467,6 +481,18 @@ const dict = {
     autoParallelTooltip:
       "智能分工会拆分独立任务。强制并行可为单项任务增加复核。每位成员分别消耗额度。",
     smartRoute: "智能分工",
+    plannedRoute: "规划并分派",
+    rulesRoute: "规则分工",
+    planner: "规划模型",
+    defaultPlanner: "自动 · 优先 Codex",
+    workerPool: "执行模型池",
+    workerHelp:
+      "可在模型列表中为执行者选轻量型号。本地优先处理短文本与新文件草稿。规划者负责难题，默认不参与常规执行。每次调用单独计入用量。",
+    allWorkers: "自动选择",
+    planHint:
+      "强模型只读规划并解决难题，执行者并行处理独立分工。简单文本可直达本地。每次调用分别消耗额度。",
+    rulesHint: "按清单或分号拆分独立任务，使用本地规则分配。各路分别消耗额度。",
+    bypassHint: "图片或全权限任务采用直接调度，跳过规划调用。",
     parallelSplit: "强制并行",
     singleRoute: "单路调度",
     selectModelTitle: "选择模型",
@@ -586,7 +612,7 @@ const dict = {
     layoutSettingsBtn: "布局设置",
     language: "界面语言",
     connectionsAndModels: "连接与模型",
-    autoDispatchPrefer: "自动调度偏好",
+    autoDispatchPrefer: "常规任务偏好",
     quotaAndContext: "额度与上下文",
     autoCompactTokens: "自动压缩阈值 · tokens",
     defaultThresholdLabel: "默认 · {val}",
@@ -854,6 +880,11 @@ export function modeShortLabel(lang: Lang, mode: string): string {
 
 export function routeLabel(lang: Lang, kind: string, write: boolean) {
   const label: Record<string, string[]> = {
+    planner: ["Planning & reasoning", "规划与推理"],
+    light: ["Local execution", "本地执行"],
+    draft: ["File draft", "文件草稿"],
+    execution: ["Execution", "分工执行"],
+    implementation: ["Implementation", "开发执行"],
     complex: ["Complex", "复杂任务"],
     text: ["Short text", "轻量文本"],
     ui: ["Interface", "界面"],
@@ -873,8 +904,7 @@ export function modeHint(lang: Lang, mode: string): string {
   if (lang === "zh-CN") {
     if (mode === "交叉复核")
       return "单一任务接力复核 · 所选模型规划和审查，另一位执行开发和测试。";
-    if (mode === "自动调度")
-      return "将独立任务分行或用分号隔开。按难度、能力和空闲情况分工，每路单独消耗额度。";
+    if (mode === "自动调度") return t(lang, "planHint");
     if (mode === "群聊")
       return "不指定 @ 将并行发送给所有可用成员，各自计费或消耗额度。仅主执行可编辑。";
     if (mode === "多模型")
@@ -883,8 +913,7 @@ export function modeHint(lang: Lang, mode: string): string {
   }
   if (mode === "交叉复核")
     return "Single-task relay · selected model plans and reviews; the next implements and tests.";
-  if (mode === "自动调度")
-    return "Separate independent tasks with lines or semicolons. Routes by difficulty and availability. Each agent uses quota.";
+  if (mode === "自动调度") return t(lang, "planHint");
   if (mode === "群聊")
     return "Without @ mentions, sends in parallel to all eligible members (each uses its own quota). Only the lead can edit.";
   if (mode === "多模型")

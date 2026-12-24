@@ -2,7 +2,15 @@ import {
   executeBranches,
   collectProposals,
   releaseReadyBranches,
+  waitForSlot,
 } from "./parallel.mjs";
+import {
+  dispatchPlan,
+  planningPrompt,
+  parsePlan,
+  allocate,
+  draftProposal,
+} from "./planner.mjs";
 import { monitor } from "./activity.mjs";
 import {
   compact,
@@ -36,7 +44,6 @@ import { catalog, connection, capabilities } from "./catalog.mjs";
 import { mac } from "./platform.mjs";
 import { agents, ExternalACP, ChatAPI } from "./adapters.mjs";
 import {
-  plan,
   extend,
   names,
   blocked,
@@ -124,6 +131,8 @@ function syncOrder() {
     .filter((e) => e.kind !== "web")
     .map((e) => e.id);
   x.agentOrder = normalizeAgentOrder(x.agentOrder, enabled);
+  if (!enabled.includes(x.planner)) delete x.planner;
+  if (x.workers) x.workers = x.workers.filter((k) => enabled.includes(k));
   if (!enabled.includes(x.prefer) || capabilities(x.prefer).manual)
     x.prefer = x.agentOrder.find((id) => !capabilities(id).manual) || "";
 }
@@ -374,18 +383,25 @@ async function execute(job, o) {
       limit = settings.save
         ? Math.min(settings.compress, 900)
         : settings.compress;
-    const parallel = t.parallel;
+    let parallel = t.parallel;
+    let planned;
+    const planning = t.steps[0].kind === "planner";
     const end = c.messages.length - 1;
     if (compact(c, settings, "", end)) log(t, tr("autoCompactedOriginalKept"));
     const originalHistory = history(c, end);
     c.meters ??= {};
     c.samples ??= {};
-    const initial = t.steps.length;
+    let initial = t.steps.length;
     const perform = async (i, workdir) => {
       const cwd = workdir;
       const s = t.steps[i];
       if (job.waiting.has(s)) {
-        await new Promise((wake) => job.waiting.set(s, wake));
+        if (!(await waitForSlot(job, s))) {
+          log(t, s.error);
+          save();
+          queueMicrotask(drain);
+          return;
+        }
         if (job.stop) {
           s.state = "已停止";
           s.end = now();
@@ -468,7 +484,11 @@ async function execute(job, o) {
               agent: agentName(s.agent, getLang(), names),
             }),
           );
-        const reason = blocked(s.agent, settings, a.status);
+        const reason = blocked(
+          s.agent,
+          { ...settings, reserve: state.settings.reserve },
+          a.status,
+        );
         if (reason) throw Error(reason);
         if (
           effort &&
@@ -489,13 +509,16 @@ async function execute(job, o) {
         };
         usage.unshift(u);
         save();
-        const instructions = buildInstructions(s, t, parallel, {
+        let instructions = buildInstructions(s, t, parallel, {
           canWrite: capabilities(s.agent).write,
           handoffAgents: settings.agentOrder.filter(
             (k) => !capabilities(k).manual,
           ),
           names,
         });
+        if (s.kind === "planner") instructions += "\n" + planningPrompt(o);
+        if (s.textOnly) instructions += "\n" + tr("textWorker");
+        if (s.draft) instructions += "\n" + tr("draftOnly", { name: s.draft });
         const prior = parallel ? "[]" : JSON.stringify(changes(cwd));
         const full = t.full && s.write;
         session = [
@@ -513,7 +536,9 @@ async function execute(job, o) {
             (full ? " · ⚠ " + tr("logFullAccess") : ""),
         );
         const request =
-          tr("userRequestPrefix") + (s.assignment ?? o.text) + attachment;
+          tr("userRequestPrefix") +
+          (s.assignment ?? o.text) +
+          (s.delegated ? "" : attachment);
         let sid =
           isolated || full || !a.get_capabilities().native
             ? undefined
@@ -522,27 +547,32 @@ async function execute(job, o) {
           fitPrompt(
             instructions,
             request,
-            [
-              [tr("sectionHandoff"), parallel ? "" : handoff],
-              [
-                tr("sectionMemory"),
-                isDefaultMemory(p.memory) ? "" : p.memory.slice(0, limit),
-              ],
-              [
-                tr("sectionHistory"),
-                sid
-                  ? history({
-                      messages: c.messages.slice(previous?.through ?? end, end),
-                    })
-                  : originalHistory,
-              ],
-              [
-                tr("sectionSummary"),
-                p.summaryChat === c.id || p.summary === originalHistory
-                  ? ""
-                  : p.summary.slice(-limit),
-              ],
-            ],
+            s.delegated
+              ? []
+              : [
+                  [tr("sectionHandoff"), parallel ? "" : handoff],
+                  [
+                    tr("sectionMemory"),
+                    isDefaultMemory(p.memory) ? "" : p.memory.slice(0, limit),
+                  ],
+                  [
+                    tr("sectionHistory"),
+                    sid
+                      ? history({
+                          messages: c.messages.slice(
+                            previous?.through ?? end,
+                            end,
+                          ),
+                        })
+                      : originalHistory,
+                  ],
+                  [
+                    tr("sectionSummary"),
+                    p.summaryChat === c.id || p.summary === originalHistory
+                      ? ""
+                      : p.summary.slice(-limit),
+                  ],
+                ],
             s.agent === "local",
             c.samples[s.agent]?.model === model ? c.samples[s.agent].size : 0,
           );
@@ -566,6 +596,7 @@ async function execute(job, o) {
           run.timed = reason;
           run.cancel();
         });
+        let rawPlan = "";
         const result = await Promise.race([
           interrupted,
           a.send_message(
@@ -591,7 +622,10 @@ async function execute(job, o) {
               if (e.log) run.log(e.log);
               if (e.warning) s.warning = e.warning;
               if (e.text) {
-                m.text = e.text;
+                if (s.kind === "planner") {
+                  rawPlan = e.text;
+                  m.text = tr("planningNow");
+                } else m.text = e.text;
                 changed = true;
               }
             },
@@ -631,7 +665,17 @@ async function execute(job, o) {
           )
         )
           t.testWarning = tr("testNotVerifiedWarning");
-        const files = changes(cwd);
+        const files = s.textOnly && parallel ? [] : changes(cwd);
+        if (s.textOnly && parallel && fs.readdirSync(cwd).length)
+          throw Error(tr("readOnlyWriteDetected"));
+        if (s.kind === "planner") {
+          m.text = rawPlan || result.text || "";
+          planned = parsePlan(m.text, o);
+          m.text = planned.decision;
+          s.scope = planned.decision;
+        }
+        if (s.delegated && s.write && !files.length)
+          throw Error(tr("missingWork"));
         if (!parallel) t.files = files;
         if (s.warning && s.title === "自动化测试")
           t.testWarning = tr("testToolErrorWarning");
@@ -639,6 +683,14 @@ async function execute(job, o) {
           run.log(tr("logNoFileChangesInCopy"));
         if (!s.write && JSON.stringify(files) !== prior)
           throw Error(tr("readOnlyWriteDetected"));
+        if (s.draft) {
+          if (
+            fs.existsSync(path.join(cwd, s.draft)) ||
+            fs.existsSync(path.join(p.dir, s.draft))
+          )
+            throw Error(tr("existingDraft", { name: s.draft }));
+          files.push(draftProposal(s.draft, m.text));
+        }
         const bundle = {
           from: m.author,
           stage: s.title,
@@ -661,7 +713,7 @@ async function execute(job, o) {
           t,
           "✓ " + agentName(s.agent, getLang(), names) + " · " + tr("logDone"),
         );
-        if (parallel && s.write) return files;
+        if (parallel && (s.write || s.draft)) return files;
       } catch (e) {
         if (session) {
           delete c.sessions[session];
@@ -699,8 +751,36 @@ async function execute(job, o) {
         save();
       }
     };
+    const offset = planning ? 1 : 0;
+    if (planning) {
+      await perform(0, cwd);
+      if (job.stop) throw Error(tr("taskStopped"));
+      // Release the planner reservation, then atomically reserve the workers.
+      // No await until every pending branch is registered.
+      parallel = t.parallel = true;
+      const busy = occupied();
+      const workers = allocate(
+        planned.tasks,
+        t.steps[0].agent,
+        { ...settings, reserve: state.settings.reserve },
+        statuses(),
+        busy,
+      );
+      initial = workers.length;
+      for (const s of workers) {
+        s.agentName = names[s.agent];
+        if (busy.has(s.agent)) job.waiting.set(s, null);
+        t.steps.push(s);
+      }
+      queueMicrotask(drain);
+      save();
+    }
     if (parallel) {
-      const branches = await executeBranches(t.steps, cwd, perform);
+      const branches = await executeBranches(
+        t.steps.slice(offset),
+        cwd,
+        (i, dir) => perform(i + offset, dir),
+      );
       if (job.stop) throw Error(tr("taskStopped"));
       t.files = collectProposals(branches);
       const failures = t.steps.filter((s) => s.error);
@@ -709,7 +789,7 @@ async function execute(job, o) {
           .map((s) => agentName(s.agent, getLang(), names) + " · " + s.error)
           .join("\n");
         t.state = failures.length === initial ? "失败" : "部分完成";
-        if (t.files.length && !failures.some((s) => s.write))
+        if (t.files.length && !failures.some((s) => s.write || s.draft))
           t.state = "等待验收";
         if (failures.length < initial) {
           p.summary = summary(c, limit);
@@ -777,7 +857,7 @@ function dispatch(c, p, o, enqueue = true) {
   const busy = occupied();
   const size = requestBytes(o);
   if (size > 28000) throw Error(tr("requestTooLongKeepDraft"));
-  const steps = plan(o, state.settings, statuses(), busy);
+  const steps = dispatchPlan(o, state.settings, statuses(), busy);
   if (o.full && steps.some((s) => s.write && !capabilities(s.agent).full))
     throw Error(tr("agentDoesNotSupportFull"));
   if (steps.length === 1) {
@@ -1012,6 +1092,15 @@ async function action(o) {
         Object.values(x.models).some((v) => v && !/^[\w.:/-]{1,120}$/.test(v))
       )
         throw Error(tr("invalidModelSettings"));
+      const validAgent = (k) =>
+        state.settings.agentOrder.includes(k) && !capabilities(k).manual;
+      if (
+        (x.planner &&
+          (!validAgent(x.planner) || !capabilities(x.planner).write)) ||
+        (x.workers != null &&
+          (!Array.isArray(x.workers) || !x.workers.every(validAgent)))
+      )
+        throw Error(tr("invalidModelSettings"));
       if (x.lang != null && !LANGS.includes(x.lang))
         throw Error(tr("invalidLanguage"));
       if (
@@ -1079,6 +1168,8 @@ async function action(o) {
         models,
         efforts,
         reserve,
+        planner: x.planner || undefined,
+        workers: x.workers ?? undefined,
         lang: nextLang,
         agentOrder: state.settings.agentOrder,
       };
@@ -1320,7 +1411,7 @@ http
       res.setHeader("Cache-Control", "no-store");
       if (req.url === "/desktop")
         return res.end(
-          "Relay-Windows-1.2.0" +
+          "Relay-Windows-1.3.0" +
             (process.env.RELAY_PACKAGED ? "-portable" : ""),
         );
       res.setHeader(

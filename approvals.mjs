@@ -36,7 +36,7 @@ export class Approvals {
         !!step.write &&
         capabilities(step.agent).full &&
         !job.t.full &&
-        !job.t.steps?.some((s) => s.write && !capabilities(s.agent).full),
+        !(job.t.plan??job.t.steps)?.some((s) => s.write && !capabilities(s.agent).full),
       detail: detail.detail || "",
       reason: detail.reason,
       cwd: detail.cwd || run.cwd,

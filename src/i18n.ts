@@ -116,7 +116,7 @@ const dict = {
       "Choose lightweight models in the model list. Local handles short text and new file drafts. The planner solves hard problems and can cover missing tools in automatic mode. Each call uses its own quota.",
     allWorkers: "Automatic",
     planHint:
-      "A read-only planner solves hard parts and delegates independent work in parallel. Simple text may go straight to Ollama. Each call uses quota.",
+      "The planner assigns and reviews. Ready tasks start as soon as their inputs and agents are available. Completed results are saved.",
     rulesHint:
       "Rules split lists and semicolon-separated tasks locally. Each agent uses quota.",
     bypassHint:
@@ -490,7 +490,7 @@ const dict = {
       "可在模型列表中为执行者选轻量型号。本地优先处理短文本与新文件草稿。规划者负责难题，默认不参与常规执行。每次调用单独计入用量。",
     allWorkers: "自动选择",
     planHint:
-      "强模型只读规划并解决难题，执行者并行处理独立分工。简单文本可直达本地。每次调用分别消耗额度。",
+      "强模型规划与终审。前置结果齐全、执行者空闲即可开工，完成一项保存一项。",
     rulesHint: "按清单或分号拆分独立任务，使用本地规则分配。各路分别消耗额度。",
     bypassHint: "图片或全权限任务采用直接调度，跳过规划调用。",
     parallelSplit: "强制并行",
@@ -880,7 +880,8 @@ export function modeShortLabel(lang: Lang, mode: string): string {
 
 export function routeLabel(lang: Lang, kind: string, write: boolean) {
   const label: Record<string, string[]> = {
-    planner: ["Planning & reasoning", "规划与推理"],
+    planner: ["Plan & assign", "规划与分配"],
+    finalReview:["Final review","最终审核"],
     light: ["Local execution", "本地执行"],
     draft: ["File draft", "文件草稿"],
     execution: ["Execution", "分工执行"],
@@ -1188,7 +1189,7 @@ export function formatDateTime(lang: Lang, value: number | string): string {
 }
 
 export function formatDuration(lang: Lang, ms: number): string {
-  const sec = Math.round(ms / 1000);
+  const sec = ms>0&&ms<1000?(ms/1000).toFixed(2):Math.round(ms / 1000);
   return lang === "zh-CN" ? `${sec} 秒` : `${sec}s`;
 }
 

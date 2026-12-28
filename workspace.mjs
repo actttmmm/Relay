@@ -188,6 +188,10 @@ export function commitWriteback(root, task) {
   );
   return headOf(root);
 }
+// Only on Relay-owned copies. Includes the exact staged source bytes and file names.
+export function snapshotTree(work) {
+  return git(work, "write-tree");
+}
 export function snapshot(root, work, write) {
   if (write) requireClean(root);
   const dirty = !write && projectFiles(root).length > 0;
@@ -217,6 +221,20 @@ function read(f) {
     throw Error(t("binaryNotSupported"));
   return b.toString();
 }
+// Rebuild each tool stage from the original snapshot and validated text
+// proposals. Never copy worker .git state or unreported files forward.
+export function stageWorkspace(base, dest, files) {
+  snapshot(base, dest, false);
+  for (const { name, before, after } of files) {
+    const target = file(dest, name);
+    if (after === null || read(target) !== before)
+      throw Error(t("parallelConflict", { name }));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, after, { flag: before === null ? "wx" : "w" });
+  }
+  if (files.length) git(dest, "-c", "core.autocrlf=false", "add", "-f", ".");
+}
+
 export function changes(work) {
   const names = git(
     work,

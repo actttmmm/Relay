@@ -752,6 +752,7 @@ details pre {
   overflow: hidden;
   margin-top: 3px;
 }
+.step > small { white-space: nowrap; flex-shrink: 0; }
 .step > small:last-child {
   min-width: 38px;
   text-align: right;
@@ -1720,3 +1721,53 @@ header strong {
 .assignmentRow summary::after { content: "⌄"; color:var(--muted); }
 .assignmentRow[open] summary::after { transform:rotate(180deg); }
 .assignmentRow > div { white-space:pre-wrap; margin-top: 7px; font-size: 13px; }
+
+.assignmentRow summary strong, .stepScope b, .stageStats b { color:var(--blue);font-weight:600; }
+.stageStats { margin: 8px 0; padding: 8px 10px; background:var(--side); border:1px solid var(--line); border-radius:9px; font-size:12px; }
+.stageStats div { display:flex; font-variant-numeric:tabular-nums; line-height:1.85; gap:4px 12px; flex-wrap:wrap; justify-content:space-between; }
+.stageStats summary { margin-top:4px; cursor:pointer; color:var(--muted); }
+.stageStats details[open] summary { margin-bottom:6px; }
+
+.dependencyMap, .resumeCard {
+  padding: 10px 12px;
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+}
+.graphTitle, .resumeCard > strong { display:flex; align-items:center; gap:6px; font-weight:600; }
+.graphTitle { flex-wrap:wrap; }
+.graphTitle small { font-weight:400; color:var(--muted); }
+.graphScroll { overflow-x:auto; padding:10px 2px; }
+.graphCanvas { position:relative; margin:0 auto; }
+.graphCanvas > svg { width:100%; height:100%; position:absolute; inset:0; fill:none; stroke:var(--muted); stroke-width:1.3; }
+.graphCanvas path.related { stroke:var(--blue); stroke-width:1.8; }
+.graphCanvas .graphNode {
+  position:absolute; display:grid; align-content:center; text-align:left; justify-content:stretch;
+  border-radius:9px; gap:1px; padding:4px 9px;
+  background:var(--side); border:1px solid var(--line);
+}
+.graphNode[aria-pressed="true"] { border-color:var(--blue); background:var(--sky); }
+.graphNode > span { display:flex; align-items:center; gap:5px; min-width:0; font-size:12px; }
+.graphNode span small { flex:none; font-size:11px; font-variant-numeric:tabular-nums; color:var(--muted); }
+.graphNode > small, .graphNode strong, .resumeCard label span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.graphNode > small { font-size:11px; }
+.graphNode svg { color:var(--muted); width:13px; height:13px; flex:none; }
+.graphNode.done svg { color:var(--green); }
+.graphNode.live svg { color:var(--blue); }
+.graphNode.failed svg { color:var(--red); }
+.nodeInfo { display:grid; gap:3px; font-size:12px; color:var(--muted); overflow-wrap:anywhere; }
+.nodeInfo span:first-child { color:var(--ink); }
+.nodeInfo span:last-child { line-height:1.6; max-height:6.4em; overflow:auto; }
+.stageStats button.openGraph { float:right; color:var(--blue); font-size:12px; padding:2px 0 2px 8px; }
+.stageStats button.openGraph:hover { text-decoration:underline; }
+.resumeCard { background:var(--sky); display:grid; gap:7px; overflow-wrap:anywhere; }
+.resumeCard p { margin:0; }
+.resumeCard small { color:var(--ink); opacity:0.8; line-height:1.6; }
+.resumeCard label, .dispatchSetup .repairToggle { display:flex; align-items:center; gap:6px; min-width:0; margin:5px 0; }
+.resumeCard input, .dispatchSetup .repairToggle input { accent-color:var(--blue); flex:none; width:auto; }
+.resumeCard textarea { border:1px solid var(--line); padding:7px; width:100%; background:var(--bg); color:var(--ink); resize:vertical; border-radius:7px; }
+.resumeCard button.primary { justify-content:center; }
+.resumeCard summary { cursor:pointer; }

@@ -39,7 +39,7 @@ export function waitForSlot(job, step) {
 }
 
 // Freeze every copy before starting the first worker. Never clone live edits.
-export async function executeBranches(steps, cwd, perform) {
+export async function executeBranches(steps, cwd, perform, serial = false) {
   const dirs = steps.map((_, i) => {
     if (steps[i].textOnly) {
       const empty = path.join(path.dirname(cwd), "text-" + i);
@@ -51,6 +51,13 @@ export async function executeBranches(steps, cwd, perform) {
     fs.cpSync(cwd, dest, { recursive: true, errorOnExist: true, force: false });
     return dest;
   });
+  // Optional single-machine control run with identical frozen copies.
+  if (serial) {
+    const branches = [];
+    for (const [i, dir] of dirs.entries())
+      branches.push((await perform(i, dir)) || []);
+    return branches;
+  }
   const results = await Promise.allSettled(
     dirs.map((dir, i) => perform(i, dir)),
   );

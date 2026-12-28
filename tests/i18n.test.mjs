@@ -134,7 +134,7 @@ test("server lang action persists to settings, lang.txt, and respects settings p
             ";" +
             'export const repo=()=>data, prepareSession=(c,dir)=>dir, changes=()=>[], apply=()=>{};' +
             'export const projectFiles=()=>[],projectDiff=()=>"",matchesFiles=()=>true,requireClean=()=>{},canCommit=()=>false,commitWriteback=()=>{},headOf=()=>"fixture";' +
-            'export function snapshot(_,cwd){fs.mkdirSync(cwd,{recursive:true});return "fixture"}',
+            'export const stageWorkspace=snapshot, snapshotTree=()=>"test-tree"; export function snapshot(_,cwd){fs.mkdirSync(cwd,{recursive:true});return "fixture"}',
         };
       return next(url, ctx);
     },

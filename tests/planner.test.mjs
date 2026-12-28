@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   dispatchPlan,
   parsePlan,
-  allocate,
+  compileStages,
+  workerMenu,
+  parseReview,
   draftProposal,
 } from "../planner.mjs";
 import { waitForSlot } from "../parallel.mjs";
@@ -18,8 +20,6 @@ const input = { mode: "auto", text: "需要制定方案并交付说明" };
 const route = (o = {}, settings = {}, available = status, busy = []) =>
   dispatchPlan({ ...input, ...o }, settings, available, new Set(busy));
 const task = (type, task, file) => ({ type, task, file });
-const assign = (tasks, settings = {}, busy = []) =>
-  allocate(tasks, "codex", settings, status, new Set(busy));
 
 test("Planning uses an eligible strong CLI, honors pin, reserve, explicit routing and local fast path", () => {
   assert.equal(route()[0].kind, "planner");
@@ -48,28 +48,63 @@ test("Planning uses an eligible strong CLI, honors pin, reserve, explicit routin
     assert.ok(route(o).every((s) => s.kind !== "planner"));
 });
 
-test("Workers prefer local and lightweight agents, spread execution, enforce explicit allowlists and reserve tool slots", () => {
-  const ts = [task("text", "a"), task("edit", "b"), task("inspect", "c")];
-  const branches = assign(ts);
-  assert.equal(branches.length, 3);
-  assert.ok(branches.every((s) => s.agent !== "codex"));
-  assert.equal(branches.find((s) => s.agent === "local").assignment, "a");
-  assert.equal(branches.find((s) => s.write).agent, "deepseek");
-  assert.equal(assign([ts[0]], {}, ["local"])[0].agent, "deepseek");
-  assert.throws(() => assign(ts, { workers: ["local"] }));
+const node = (id, agent = "local", dependsOn = [], type = "text") => ({
+  id,
+  agent,
+  dependsOn,
+  type,
+  task: "do " + id,
+});
+const assign = (tasks, settings = {}, available = status) =>
+  compileStages(tasks, workerMenu("codex", settings, available, new Set()));
+
+test("Ready nodes share a stage, dependencies are topological even out of order", () => {
+  const a = node("A"),
+    b = node("B", "deepseek"),
+    c = node("C", "local", ["A", "B"]),
+    d = node("D", "deepseek", ["C"], "edit");
+  const stages = assign([d, c, a, b]);
+  assert.deepEqual(
+    stages.map((stage) => stage.map((s) => s.node)),
+    [["A", "B"], ["C"], ["D"]],
+  );
+  assert.equal(stages[2][0].write, true);
+  assert.equal(stages[1][0].stage, 2);
+  for (const bad of [
+    [a, a],
+    [c],
+    [node("x", "local", ["x"])],
+    [node("x", "local", ["y"]), node("y", "local", ["x"])],
+    [a, node("b", "local", ["A", "A"])],
+    [{ ...a, id: "../a" }],
+  ])
+    assert.throws(() => assign(bad));
+});
+test("Planner cannot assign hidden models, unavailable tools, overlong tasks or manual APIs", () => {
+  for (const bad of [
+    node("A", "local", [], "edit"),
+    node("B", "api_x"),
+    node("C", "codex"),
+    { ...node("D"), task: "长".repeat(1000) },
+  ])
+    assert.throws(() => assign([bad]));
+  assert.throws(() => assign([node("A", "deepseek")], { workers: ["local"] }));
   assert.throws(() =>
-    assign(ts, {
-      workers: ["codex", "api_x"],
-      agentOrder: Object.keys(status),
-    }),
+    assign([node("A", "agy")], {}, { ...status, agy: { ok: false } }),
   );
   assert.equal(
-    assign([ts[0], task("text", "second")], { save: true }).length,
-    1,
+    assign([node("A", "codex", [], "edit")], {
+      agentOrder: ["local", "codex"],
+    })[0][0].agent,
+    "codex",
   );
-  assert.equal(assign([task("text", "长".repeat(1000))])[0].agent, "deepseek");
+  assert.throws(() => parseReview("PASS"));
+  assert.throws(() => parseReview('{"verdict":"pass","report":""}'));
+  assert.equal(
+    parseReview('{"verdict":"changes","report":"fail"}').verdict,
+    "changes",
+  );
 });
-
 test("Plan parsing rejects unsafe shapes, edits in read-only, repeated scopes and unrequested paths", () => {
   const parse = (tasks, write = false) =>
     parsePlan(JSON.stringify({ decision: "方案", tasks }), {
@@ -94,9 +129,7 @@ test("Plan parsing rejects unsafe shapes, edits in read-only, repeated scopes an
     [task("draft", "a", "log.txt"), task("draft", "b", "note.md")],
     true,
   );
-  assert.equal(assign(tasks)[0].agent, "local");
-  assert.equal(assign(tasks).length, 2);
-  assert.throws(() => assign(tasks, { workers: ["local"] }));
+  assert.equal(tasks[0].file, "log.txt");
 });
 
 test("Draft is data only until accepted, cannot overwrite existing work, rejects invalid JSON", () => {
@@ -121,12 +154,10 @@ test("Quota reserves reject planned workers even in a manual pool", () => {
     },
   };
   assert.throws(() =>
-    allocate(
-      [task("edit", "test")],
-      "codex",
+    assign(
+      [node("A", "agy", [], "edit")],
       { workers: ["agy"], reserve: { agy: 5 } },
       info,
-      new Set(),
     ),
   );
 });

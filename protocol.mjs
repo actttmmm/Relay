@@ -6,7 +6,7 @@ import fs from "node:fs";
 import { t } from "./i18n.mjs";
 
 const pretty = (x) => (typeof x === "string" ? x : JSON.stringify(x, null, 2));
-const clientInfo = { name: "relay", version: "1.3.0", title: "Relay" };
+const clientInfo = { name: "relay", version: "1.5.0", title: "Relay" };
 function rpc(exe, args, opts, run, notify, request, emit) {
   const child = (run.child = spawn(exe, args, {
     windowsHide: process.env.RELAY_HIDDEN_HOST !== "1",
@@ -237,7 +237,7 @@ export async function codexTurn(exe, o, run, emit) {
               source: t("meterCodexLast"),
             },
           });
-        const u = p.tokenUsage?.last;
+        const u = p.tokenUsage?.total ?? p.tokenUsage?.last;
         if (u)
           usage = {
             input_tokens: u.inputTokens,
@@ -302,7 +302,7 @@ export async function codexTurn(exe, o, run, emit) {
       throw Error(turn.error?.message || failure || turn.status);
     const text = [...parts.values()].join("\n\n").trim();
     if (!text) throw Error(t("codexNoText"));
-    return { text, usage };
+    return { text, usage,toolCalls:[...items.values()].filter(i=>/commandExecution|fileChange|ToolCall|webSearch|imageView|imageGeneration/i.test(i.type)).length };
   } finally {
     api.end();
   }
@@ -639,7 +639,7 @@ export async function acpTurn(adapter, o, run, emit) {
       });
     if (r.stopReason !== "end_turn" || !text.trim())
       throw Error(t("acpIncomplete", { stopReason: r.stopReason }));
-    return { sid: sessionId, text, usage };
+    return { sid: sessionId, text, usage, toolCalls:tools.size };
   } finally {
     api.end();
   }

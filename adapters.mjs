@@ -247,14 +247,14 @@ class Local extends Adapter {
         messages: [
           {
             role: "system",
-            content: t("localSystemPrompt"),
+            content: t(o.delegated ? "localWorkerPrompt" : "localSystemPrompt"),
           },
           ...o.history,
           { role: "user", content: o.prompt },
         ],
         think: false,
         stream: true,
-        options: { num_ctx: 4096 },
+        options: { num_ctx: 4096, ...(o.delegated?{temperature:0}:{}) },
       }),
     });
     if (!r.ok) throw Error("Ollama " + r.status);

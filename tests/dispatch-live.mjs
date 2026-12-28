@@ -81,7 +81,8 @@ try {
   assert.equal(task.state, "已完成");
   assert.deepEqual(new Set(task.steps.map((s) => s.agent)), new Set(ids));
   assert.equal(task.steps[0].kind, "planner");
-  const workers = task.steps.slice(1);
+  assert.equal(task.verdict, "pass");
+  const workers = task.steps.filter((s) => s.node);
   assert.equal(workers.length, 2);
   assert.ok(
     workers.every(

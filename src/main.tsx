@@ -96,6 +96,8 @@ import {
   formatDuration,
   formatFilesCount,
 } from "./i18n";
+import { StageStats, assignmentList, stageName, progressLabel } from "./Stages";
+import { DependencyMap, ContinueTask } from "./TaskGraph";
 import "./style.css";
 const agentKeys = ["codex", "agy", "deepseek", "local"];
 const modeKeys = ["单模型", "多模型", "交叉复核", "群聊", "自动调度"];
@@ -387,7 +389,7 @@ function App() {
   const canUpgrade = (task: any) =>
     !task.full &&
     task.steps.some((s: any) => s.write && !s.end) &&
-    task.steps.every(
+    (task.plan ?? task.steps).every(
       (s: any) => !s.write || d.status[s.agent]?.capabilities?.full,
     );
   const manage = () => show("connections");
@@ -636,6 +638,22 @@ function App() {
         })}
       </div>
       <small>{t(lang, "workerHelp")}</small>
+      <label className="repairToggle">
+        <input
+          type="checkbox"
+          data-auto-repair
+          checked={form.autoRepair !== false}
+          onChange={(e) => edit({ ...form, autoRepair: e.target.checked })}
+        />
+        {lang === "zh-CN"
+          ? "终审发现问题时自动局部返工"
+          : "Automatically rework flagged branches"}
+      </label>
+      <small>
+        {lang === "zh-CN"
+          ? "只自动返工一次，重做被指出的问题和受影响的下游，随后再次终审。额外调用会消耗额度。"
+          : "One automatic correction pass repeats flagged work and downstream dependencies, then reviews again. Extra calls use quota."}
+      </small>
     </section>
   );
   const limits = (
@@ -1226,9 +1244,15 @@ function App() {
                     <b>{authorLabel(lang, m.author)}</b>
                     {m.stage && (
                       <small>
+                        {m.stageNumber &&
+                          stageName(lang, m.stageNumber) +
+                            " · " +
+                            m.node +
+                            " · "}
                         {m.kind
                           ? routeLabel(lang, m.kind, m.write)
                           : stepLabel(lang, m.stage)}
+                        {m.attempt > 1 && " · ×" + m.attempt}
                       </small>
                     )}
                     <time>{formatTime(lang, m.time)}</time>
@@ -1285,24 +1309,51 @@ function App() {
                     <small key={v}>📎 {v}</small>
                   ))}
                   {m.kind === "planner" &&
-                    c.tasks
-                      .find((v: any) => v.id === m.task)
-                      ?.steps.slice(1)
-                      .map((s: any) => (
-                        <details className="assignmentRow" key={s.agent}>
-                          <summary>
-                            <Avatar a={s.agent} size={18} lang={lang} />
-                            <b>{agentShortLabel(lang, s.agent, d.names)}</b>
-                            <span>
-                              {s.draft || routeLabel(lang, s.kind, s.write)}
-                            </span>
-                            <small className="end">
-                              {stateLabel(lang, s.state)}
+                    c.tasks.find(
+                      (v: any) =>
+                        v.id === m.task && v.engine === "dag" && v.plan,
+                    ) && (
+                      <DependencyMap
+                        key={m.task}
+                        lang={lang}
+                        task={c.tasks.find((v: any) => v.id === m.task)}
+                      />
+                    )}
+                  {m.kind === "planner" &&
+                    assignmentList(
+                      c.tasks.find((v: any) => v.id === m.task),
+                    ).map((s: any) => (
+                      <details
+                        className="assignmentRow"
+                        key={s.node ? "node-" + s.node : s.agent}
+                      >
+                        <summary>
+                          {s.node && (
+                            <strong>
+                              {stageName(lang, s.stage)} · {s.node}
+                            </strong>
+                          )}
+                          <Avatar a={s.agent} size={18} lang={lang} />
+                          <b>{agentShortLabel(lang, s.agent, d.names)}</b>
+                          <span>
+                            {s.draft || routeLabel(lang, s.kind, s.write)}
+                          </span>
+                          <small className="end">
+                            {stateLabel(lang, s.state)}
+                          </small>
+                        </summary>
+                        <div>
+                          {s.dependsOn?.length > 0 && (
+                            <small>
+                              {lang === "zh-CN" ? "依赖 " : "Depends on "}
+                              {s.dependsOn.join(", ")}
+                              <br />
                             </small>
-                          </summary>
-                          <div>{s.assignment}</div>
-                        </details>
-                      ))}
+                          )}
+                          {s.assignment || s.error || stateLabel(lang, s.state)}
+                        </div>
+                      </details>
+                    ))}
                   {m.stage && (
                     <details>
                       <summary>{t(lang, "execLog")}</summary>
@@ -1373,10 +1424,7 @@ function App() {
             <div className="controls" key={v.id}>
               <LoaderCircle className="spin" />
               <span title={v.title}>{v.title}</span>
-              {v.parallel &&
-              v.steps.filter((s: any) => s.kind !== "planner").length > 1
-                ? t(lang, "parallelPrefix")
-                : ""}
+              {progressLabel(lang, v)}
               {v.steps
                 .filter(
                   (s: any) => s.state === "执行中" || s.state === "等待审批",
@@ -1395,22 +1443,30 @@ function App() {
                     <Play />
                     {t(lang, "startBtn")}
                   </button>
-                  {!v.full && !d.status[target]?.capabilities?.manual && (
-                    <button
-                      onClick={() => run("resume", { tid: v.id, target })}
-                    >
-                      {t(lang, "handoffNextTo", {
-                        name: agentLabel(lang, target, d.names),
-                      })}
-                    </button>
-                  )}
+                  {v.steps[0]?.kind !== "planner" &&
+                    !v.full &&
+                    !d.status[target]?.capabilities?.manual && (
+                      <button
+                        onClick={() => run("resume", { tid: v.id, target })}
+                      >
+                        {t(lang, "handoffNextTo", {
+                          name: agentLabel(lang, target, d.names),
+                        })}
+                      </button>
+                    )}
                 </>
               ) : (
-                !v.parallel &&
-                v.steps.some((s: any) => s.state === "待执行") && (
+                (v.steps[0]?.kind === "planner"
+                  ? v.currentStage !== "review"
+                  : !v.parallel &&
+                    v.steps.some((s: any) => s.state === "待执行")) && (
                   <button onClick={() => run("pause", { tid: v.id })}>
                     <Pause />
-                    {t(lang, "pauseAfterStage")}
+                    {v.engine === "dag"
+                      ? lang === "zh-CN"
+                        ? "暂停派发"
+                        : "Pause dispatch"
+                      : t(lang, "pauseAfterStage")}
                   </button>
                 )
               )}
@@ -1421,7 +1477,11 @@ function App() {
                 onClick={() => run("stop", { tid: v.id })}
               >
                 <Square />
-                {t(lang, "stopBtn")}
+                {v.recovery
+                  ? lang === "zh-CN"
+                    ? "停止并留存断点"
+                    : "Stop & save"
+                  : t(lang, "stopBtn")}
               </button>
             </div>
           ))}
@@ -1884,11 +1944,7 @@ function App() {
                                 {tActiveTask.full
                                   ? t(lang, "fullAllowedBadge") + " · "
                                   : ""}
-                                {tActiveTask.parallel &&
-                                  tActiveTask.steps.filter(
-                                    (s: any) => s.kind !== "planner",
-                                  ).length > 1 &&
-                                  t(lang, "parallelPrefix")}
+                                {progressLabel(lang, tActiveTask)}
                                 {stateLabel(lang, tActiveTask.state)}
                               </small>
                             </div>
@@ -1907,7 +1963,35 @@ function App() {
                                 })}
                               </small>
                             )}
-                            {tActiveTask.steps.map((s: any, i: number) => (
+                            {tActiveTask.recovery?.resumable && (
+                              <ContinueTask
+                                key={tActiveTask.id + "-" + tActiveTask.end}
+                                task={tActiveTask}
+                                lang={lang}
+                                run={run}
+                                disabled={busy || !!c.queue?.length}
+                              />
+                            )}
+                            {tActiveTask.stageCount > 0 && (
+                              <StageStats
+                                lang={lang}
+                                task={tActiveTask}
+                                usage={d.usage}
+                                onGraph={() => {
+                                  max(-1);
+                                  jump(false);
+                                  requestAnimationFrame(() =>
+                                    document
+                                      .getElementById("plan-" + tActiveTask.id)
+                                      ?.scrollIntoView({ block: "center" }),
+                                  );
+                                }}
+                              />
+                            )}
+                            {(tActiveTask.plan
+                              ? [tActiveTask.steps[0], ...tActiveTask.plan]
+                              : tActiveTask.steps
+                            ).map((s: any, i: number) => (
                               <div
                                 className="step"
                                 key={i}
@@ -1931,9 +2015,21 @@ function App() {
                                     s.effort
                                   }
                                 >
+                                  {s.node && (
+                                    <b>
+                                      {s.stage} · {s.node}
+                                      {s.attempt > 1 && " ×" + s.attempt}{" "}
+                                    </b>
+                                  )}
                                   {s.kind
                                     ? routeLabel(lang, s.kind, s.write)
                                     : stepLabel(lang, s.title)}
+                                  {!!s.dependsOn?.length && (
+                                    <small>
+                                      {lang === "zh-CN" ? "依赖 " : "After "}
+                                      {s.dependsOn.join(", ")}
+                                    </small>
+                                  )}
                                   {(s.scope || s.assignment) && (
                                     <small>{s.scope || s.assignment}</small>
                                   )}
@@ -1944,7 +2040,7 @@ function App() {
                                     s.agentName}
                                 </small>
                                 <small>
-                                  {s.state === "等待审批" || s.error
+                                  {s.state === "等待审批" || s.lost || s.error
                                     ? stateLabel(lang, s.state)
                                     : s.start
                                       ? formatDuration(

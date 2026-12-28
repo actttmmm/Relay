@@ -69,7 +69,8 @@ try {
     "cases.md",
     "notice.txt",
   ]);
-  const workers = task.steps.slice(1);
+  assert.equal(task.verdict, "pass");
+  const workers = task.steps.filter((s) => s.node);
   const overlap =
     Math.min(...workers.map((s) => s.end)) -
     Math.max(...workers.map((s) => s.start));

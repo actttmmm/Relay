@@ -85,11 +85,17 @@ export function fitPrompt(instructions, request, sections, local, window = 0) {
       }),
     );
   const active = sections.filter(([, v]) => v);
+  const fullLength = active.reduce(
+    (n, [name, text]) =>
+      n + Buffer.byteLength(name + t("referenceOnlySuffix") + text + "\n"),
+    0,
+  );
   let left = remaining,
     shortened = false;
   const background = active
     .map(([name, text], i) => {
-      const room = Math.floor(left / (active.length - i));
+      const room =
+        fullLength <= remaining ? left : Math.floor(left / (active.length - i));
       const label = name + t("referenceOnlySuffix");
       let body = text;
       if (Buffer.byteLength(label + body + "\n") > room) {

@@ -123,3 +123,20 @@ test("Windows EPERM 保留旧副本，重试自动换目录且断开旧会话", 
   assert.equal(fs.readFileSync(path.join(old, "known.txt"), "utf8"), "intact");
   assert.deepEqual(c.sessions, {});
 });
+test("Uneven dependency sizes retain their order and fit when the total fits", () => {
+  const long = "x".repeat(2000);
+  const packed = fitPrompt(
+    "instructions",
+    "task",
+    [
+      ["A", long],
+      ["B", "small"],
+    ],
+    true,
+  );
+  assert.equal(packed.shortened, false);
+  assert.ok(
+    packed.prompt.indexOf(long) >= 0 &&
+      packed.prompt.indexOf(long) < packed.prompt.indexOf("small"),
+  );
+});

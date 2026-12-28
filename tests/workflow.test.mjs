@@ -149,7 +149,7 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
             ";" +
             'export const repo=()=>data, prepareSession=(c,dir)=>dir, changes=()=>[], apply=()=>{throw Error("unexpected apply")};' +
             'export const projectFiles=()=>[],projectDiff=()=>"",matchesFiles=()=>true,requireClean=()=>{},canCommit=()=>false,commitWriteback=()=>{},headOf=()=>"fixture";' +
-            'export function snapshot(_,cwd){fs.mkdirSync(cwd,{recursive:true});return "fixture"}',
+            'export const stageWorkspace=snapshot, snapshotTree=()=>"test-tree"; export function snapshot(_,cwd){fs.mkdirSync(cwd,{recursive:true});return "fixture"}',
         };
       return next(url, ctx);
     },
@@ -397,8 +397,28 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
     JSON.stringify({
       decision: "reasoning result",
       tasks: [
-        { type: "text", task: "alpha" },
-        { type: "text", task: "beta" },
+        { id: "A", agent: "local", dependsOn: [], type: "text", task: "alpha" },
+        {
+          id: "B",
+          agent: "deepseek",
+          dependsOn: [],
+          type: "text",
+          task: "beta",
+        },
+        {
+          id: "C",
+          agent: "deepseek",
+          dependsOn: ["A"],
+          type: "text",
+          task: "use A",
+        },
+        {
+          id: "D",
+          agent: "local",
+          dependsOn: ["B"],
+          type: "text",
+          task: "use B",
+        },
       ],
     }),
   );
@@ -419,26 +439,104 @@ test("模拟服务端并行、顺位、队列、切换全权限和任务隔离",
   );
   assert.ok(pair[0].o.prompt.endsWith("alpha"));
   assert.ok(pair[1].o.prompt.endsWith("beta"));
-  pair.forEach((x) => x.finish());
+  const tid = (await chat()).tasks[0].id;
+  pair[0].finish("resultAlpha");
+  await flush();
+  assert.equal(calls.length, routeStart + 3);
+  await action("pause", { tid });
+  pair[1].finish("resultBeta");
+  await flush();
+  assert.equal((await chat()).tasks[0].state, "已暂停");
+  await action("resume", { tid });
+  await flush();
+  const nextPair = calls.slice(routeStart + 3);
+  assert.equal(nextPair.length, 2);
+  assert.match(nextPair[0].o.prompt, /resultAlpha/);
+  assert.doesNotMatch(nextPair[0].o.prompt, /resultBeta/);
+  assert.match(nextPair[1].o.prompt, /resultBeta/);
+  assert.doesNotMatch(nextPair[1].o.prompt, /resultAlpha/);
+  nextPair.forEach((x) => x.finish("second stage"));
+  await flush();
+  const final = calls.at(-1);
+  assert.equal(final.agent, "codex");
+  assert.equal(final.o.write, false);
+  assert.match(final.o.prompt, /second stage/);
+  assert.match(final.o.prompt, /original-planner-only/);
+  final.finish(JSON.stringify({ verdict: "pass", report: "verified" }));
   await flush();
   assert.equal((await chat()).tasks[0].state, "已完成");
-  assert.equal((await chat()).messages.at(-3).text, "reasoning result");
+  assert.equal((await chat()).messages.at(-6).text, "reasoning result");
   const canceled = await send("auto", "cancel me", { write: false });
   await action("stop", canceled);
   await flush();
   assert.equal((await chat()).tasks[0].state, "已停止");
   await send("auto", "unsafe", { write: false });
-  calls
-    .at(-1)
-    .finish(
-      JSON.stringify({
-        decision: "bad",
-        tasks: [{ type: "edit", task: "change" }],
-      }),
-    );
+  calls.at(-1).finish(
+    JSON.stringify({
+      decision: "bad",
+      tasks: [{ type: "edit", task: "change" }],
+    }),
+  );
   await flush();
   assert.equal((await chat()).tasks[0].state, "失败");
-  assert.equal(calls.length, routeStart + 5);
+  assert.equal(calls.length, routeStart + 8);
+  const testPlan = JSON.stringify({
+    decision: "steps",
+    tasks: [
+      { id: "A", type: "text", agent: "local", task: "A", dependsOn: [] },
+      { id: "B", type: "text", agent: "local", task: "B", dependsOn: [] },
+      {
+        id: "C",
+        type: "draft",
+        agent: "local",
+        file: "final.txt",
+        task: "C",
+        dependsOn: ["A", "B"],
+      },
+    ],
+  });
+  for (const scenario of ["stop", "reject", "invalid", "error"]) {
+    const first = calls.length;
+    const job = await send("auto", "create final.txt");
+    calls.at(-1).finish(testPlan);
+    await flush();
+    assert.equal(calls.length, first + 2);
+    if (scenario === "stop") {
+      await action("stop", job);
+      await flush();
+      assert.equal((await chat()).tasks[0].state, "已停止");
+      assert.equal(calls.length, first + 2);
+      continue;
+    }
+    calls.at(-1).finish("first");
+    await flush();
+    assert.equal(calls.length, first + 3);
+    calls.at(-1).finish("second");
+    await flush();
+    assert.equal(calls.length, first + 4);
+    calls.at(-1).finish(scenario === "error" ? "\0" : "file");
+    await flush();
+    if (scenario === "error") assert.equal(calls.length, first + 4);
+    else {
+      assert.equal(calls.length, first + 5);
+      assert.match(calls.at(-1).o.prompt, /final.txt/);
+      calls
+        .at(-1)
+        .finish(
+          scenario === "invalid"
+            ? "ok"
+            : JSON.stringify({ verdict: "changes", report: "wrong" }),
+        );
+      await flush();
+    }
+    const failed = (await chat()).tasks[0];
+    assert.equal(failed.state, "失败");
+    await assert.rejects(
+      action("apply", { tid: failed.id, confirm: true }),
+      /unavailable|cannot|not available/i,
+    );
+    assert.equal((await chat()).activeIds.length, 0);
+  }
   const review = await send("交叉复核", "复核");
   await action("pause", review);
   calls.at(-1).finish();
